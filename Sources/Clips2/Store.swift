@@ -113,13 +113,25 @@ enum Store {
         (try? FileManager.default.trashItem(at: folder, resultingItemURL: nil)) != nil
     }
 
-    // envelopes are small: keep them for re-running speaker detection
+    // envelopes are small: keep them for re-running speaker detection.
+    // "env2-N.bin" = made by the exact decoder (1.11+). An old "env-N.bin" alone came from
+    // AVAssetReader's drifting 16 kHz resampler and gets remade once (ProjectModel.refreshOldEnvelopes).
     static func saveEnvelope(_ env: [Float], folder: URL, angle: Int) {
         let d = env.withUnsafeBufferPointer { Data(buffer: $0) }
-        try? d.write(to: cacheDir(folder).appendingPathComponent("env-\(angle).bin"))
+        let dir = cacheDir(folder)
+        try? d.write(to: dir.appendingPathComponent("env2-\(angle).bin"))
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("env-\(angle).bin"))
     }
     static func loadEnvelope(folder: URL, angle: Int) -> [Float]? {
-        guard let d = try? Data(contentsOf: cacheDir(folder).appendingPathComponent("env-\(angle).bin")) else { return nil }
+        let dir = cacheDir(folder)
+        guard let d = (try? Data(contentsOf: dir.appendingPathComponent("env2-\(angle).bin")))
+                ?? (try? Data(contentsOf: dir.appendingPathComponent("env-\(angle).bin"))) else { return nil }
         return d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    }
+    /// True when this angle's envelope is only the old, drifting kind.
+    static func envelopeIsOld(folder: URL, angle: Int) -> Bool {
+        let dir = cacheDir(folder), fm = FileManager.default
+        return !fm.fileExists(atPath: dir.appendingPathComponent("env2-\(angle).bin").path)
+            && fm.fileExists(atPath: dir.appendingPathComponent("env-\(angle).bin").path)
     }
 }

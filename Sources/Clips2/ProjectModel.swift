@@ -142,6 +142,39 @@ final class ProjectModel: ObservableObject {
             } else {
                 recomputeAuto()
                 rebuild(at: 0)
+                refreshOldEnvelopes()
+            }
+        }
+    }
+
+    /// Waveforms made before 1.11 came from AVAssetReader's own 16 kHz resampling, which drifts
+    /// late on long files (~0.03 %). Remake them once, in the background, with the exact decoder.
+    /// Only the drawn waveform / level data changes: sync offsets and words are left alone.
+    func refreshOldEnvelopes() {
+        let folder = self.folder
+        let old = project.angles.indices.filter { project.angles[$0].hasAudio && Store.envelopeIsOld(folder: folder, angle: $0) }
+        guard !old.isEmpty else { return }
+        let urls = old.map { (i: $0, url: project.angles[$0].url) }
+        Log.write("refreshing old envelopes for angles \(old)")
+        Task.detached(priority: .utility) { [weak self] in
+            var made: [(Int, [Float])] = []
+            for (i, url) in urls {
+                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("winnow-env-\(UUID().uuidString).f32")
+                defer { try? FileManager.default.removeItem(at: tmp) }
+                do { made.append((i, try await AudioAnalysis.analyze(url: url, rawOut: tmp).envelope)) }
+                catch { Log.write("envelope refresh failed for angle \(i): \(error)") }
+            }
+            guard !made.isEmpty else { return }
+            await MainActor.run {
+                guard let self, self.folder == folder else { return }
+                for (i, e) in made {
+                    Store.saveEnvelope(e, folder: folder, angle: i)
+                    while self.envelopes.count <= i { self.envelopes.append(nil) }
+                    self.envelopes[i] = e
+                }
+                self.waveCache = nil
+                self.objectWillChange.send()
+                Log.write("refreshed envelopes for angles \(made.map { $0.0 })")
             }
         }
     }

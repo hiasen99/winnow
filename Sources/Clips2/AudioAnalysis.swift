@@ -23,6 +23,12 @@ enum AudioAnalysis {
     // MARK: Reading
 
     /// Streams the first audio track of `url` as mono Float32 at `rate` Hz.
+    ///
+    /// The file is decoded at its own sample rate and then resampled by ONE AVAudioConverter for the
+    /// whole file. Letting AVAssetReader resample (AVSampleRateKey) is not safe: on long files its
+    /// 16 kHz output drifts against the real sound (about 0.03 %: 0.4 s late by 21 min on a 48 kHz
+    /// .mov) while the sample count still looks right, which made waveforms and first-pass
+    /// transcripts run late. Measured against ffmpeg: this path matches it to the sample.
     static func readMono(url: URL, rate: Double,
                          progress: ((Double) -> Void)? = nil,
                          chunk: ([Float]) throws -> Void) async throws {
@@ -34,13 +40,13 @@ enum AudioAnalysis {
         var layout = AudioChannelLayout()
         layout.mChannelLayoutTag = kAudioChannelLayoutTag_Mono
         let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+        // no AVSampleRateKey: native rate, mono, Float32
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true,
             AVLinearPCMIsBigEndianKey: false,
             AVLinearPCMIsNonInterleaved: false,
-            AVSampleRateKey: rate,
             AVNumberOfChannelsKey: 1,
             AVChannelLayoutKey: layoutData,
         ]
@@ -49,21 +55,82 @@ enum AudioAnalysis {
         guard reader.canAdd(out) else { throw ClipsError("Can't read the sound in \(url.lastPathComponent).") }
         reader.add(out)
         guard reader.startReading() else { throw reader.error ?? ClipsError("Can't read \(url.lastPathComponent).") }
-        var produced = 0
-        var lastReport = 0.0
-        while let sb = out.copyNextSampleBuffer() {
-            guard let bb = CMSampleBufferGetDataBuffer(sb) else { continue }
+
+        func samples(_ sb: CMSampleBuffer) -> [Float] {
+            guard let bb = CMSampleBufferGetDataBuffer(sb) else { return [] }
             let len = CMBlockBufferGetDataLength(bb)
-            if len == 0 { continue }
+            guard len > 0 else { return [] }
             var arr = [Float](repeating: 0, count: len / 4)
             arr.withUnsafeMutableBytes { raw in
                 _ = CMBlockBufferCopyDataBytes(bb, atOffset: 0, dataLength: len, destination: raw.baseAddress!)
             }
-            try chunk(arr)
-            produced += arr.count
-            let p = Double(produced) / rate / duration
+            return arr
+        }
+        // the decoder's own rate, from the first buffer that has sound
+        var first: [Float] = []
+        var srcRate = 0.0
+        while first.isEmpty, let sb = out.copyNextSampleBuffer() {
+            first = samples(sb)
+            if let f = CMSampleBufferGetFormatDescription(sb),
+               let d = CMAudioFormatDescriptionGetStreamBasicDescription(f) { srcRate = d.pointee.mSampleRate }
+        }
+        if reader.status == .failed { throw reader.error ?? ClipsError("Reading sound failed.") }
+        guard !first.isEmpty, srcRate > 0 else { return }
+
+        var consumed = 0
+        var lastReport = 0.0
+        func report() {
+            let p = Double(consumed) / srcRate / duration
             if p - lastReport > 0.01 { lastReport = p; progress?(min(1, p)) }
-            try Task.checkCancellation()
+        }
+
+        if abs(srcRate - rate) < 0.5 {
+            // already at the wanted rate: pass straight through
+            var buf: [Float]? = first
+            while let b = buf {
+                try chunk(b)
+                consumed += b.count
+                report()
+                try Task.checkCancellation()
+                buf = nil
+                while buf == nil, let sb = out.copyNextSampleBuffer() { let x = samples(sb); if !x.isEmpty { buf = x } }
+            }
+        } else {
+            guard let inFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: srcRate, channels: 1, interleaved: false),
+                  let outFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
+                  let conv = AVAudioConverter(from: inFmt, to: outFmt)
+            else { throw ClipsError("Can't resample the sound in \(url.lastPathComponent).") }
+            conv.sampleRateConverterQuality = AVAudioQuality.max.rawValue
+            var pending: [Float]? = first
+            var ended = false
+            let capacity: AVAudioFrameCount = 16_384
+            while true {
+                guard let ob = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: capacity) else { throw ClipsError("Out of memory.") }
+                var err: NSError?
+                let status = conv.convert(to: ob, error: &err) { _, st in
+                    if ended { st.pointee = .endOfStream; return nil }
+                    var x = pending ?? []
+                    pending = nil
+                    while x.isEmpty {
+                        guard let sb = out.copyNextSampleBuffer() else { ended = true; st.pointee = .endOfStream; return nil }
+                        x = samples(sb)
+                    }
+                    guard let ib = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: AVAudioFrameCount(x.count)) else {
+                        ended = true; st.pointee = .endOfStream; return nil
+                    }
+                    ib.frameLength = AVAudioFrameCount(x.count)
+                    x.withUnsafeBufferPointer { ib.floatChannelData![0].update(from: $0.baseAddress!, count: x.count) }
+                    consumed += x.count
+                    st.pointee = .haveData
+                    return ib
+                }
+                let n = Int(ob.frameLength)
+                if n > 0 { try chunk(Array(UnsafeBufferPointer(start: ob.floatChannelData![0], count: n))) }
+                report()
+                try Task.checkCancellation()
+                if status == .error { throw err ?? ClipsError("Resampling the sound failed.") }
+                if status == .endOfStream { break }
+            }
         }
         if reader.status == .failed { throw reader.error ?? ClipsError("Reading sound failed.") }
     }
