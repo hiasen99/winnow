@@ -264,15 +264,22 @@ enum CompositionBuilder {
     /// (short 40 ms fades at each change); changing it never needs a rebuild.
     static func audioMix(_ built: BuiltEdit, mix: AudioMix, angles: [AngleSource], clip: Clip? = nil) -> AVAudioMix {
         let m = AVMutableAudioMix()
-        func gain(_ i: Int) -> Float {
-            let db = mix.gain(i) + (i < angles.count ? angles[i].gainDB : 0)
-            return powf(10, Float(db) / 20)
-        }
         func isOn(_ on: [Bool], _ i: Int) -> Bool { i < on.count ? on[i] : false }
         // stretches of constant sound in output time
         var segs: [(out: Double, on: [Bool])] = [(0, mix.on)]
         if let clip {
             segs = clip.soundOutputSegments().map { ($0.start, $0.on) }
+        }
+        // The automatic level match (angles' gainDB, aimed at about -20 dBFS speech) only balances the
+        // sources against each other: the loudest-matched source heard in the edit plays at its own
+        // level. Before 1.12 it was applied as-is, which turned already-processed mics down 7-8 dB.
+        func autoDB(_ i: Int) -> Double { i < angles.count ? angles[i].gainDB : 0 }
+        var topAuto = -Double.infinity
+        for sg in segs { for (i, _) in built.audioTracks where isOn(sg.on, i) { topAuto = max(topAuto, autoDB(i)) } }
+        let shift = topAuto.isFinite ? topAuto : 0
+        func gain(_ i: Int) -> Float {
+            let db = mix.gain(i) + autoDB(i) - shift
+            return powf(10, Float(db) / 20)
         }
         // AVAudioMix volumes top out at 1.0; keep the balance by scaling the loudest to 1
         var peak: Float = 0
