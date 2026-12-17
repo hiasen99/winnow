@@ -13,7 +13,7 @@ struct FollowBox: View {
     @AppStorage("followMarker") var showMarker = true
 
     var body: some View {
-        if let clip = model.selectedClip, let pc = model.shotAtPlayhead {
+        if let clip = model.selectedClip, let pc = model.shotAtPlayhead, model.project.angles.indices.contains(pc.angle) {
             let cam = model.project.angles[pc.angle].shortName
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {

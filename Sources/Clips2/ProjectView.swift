@@ -51,12 +51,15 @@ struct ProjectView: View {
                             }
                         }
                     }
-                    .opacity((showStyle || model.showThumbnail || model.popup(model.selectedPopup) != nil) && model.selectedClip != nil ? 0 : 1)
+                    .opacity((showStyle || model.showThumbnail || model.popup(model.selectedPopup) != nil || model.image(model.selectedImage) != nil) && model.selectedClip != nil ? 0 : 1)
                     if model.showThumbnail && model.selectedClip != nil {
                         ThumbnailSheet(model: model, engine: model.engine)
                             .background(Color(nsColor: .windowBackgroundColor))
                     } else if model.selectedClip != nil && model.popup(model.selectedPopup) != nil {
                         PopupPanel(model: model, engine: model.engine)
+                            .background(Color(nsColor: .windowBackgroundColor))
+                    } else if model.selectedClip != nil && model.image(model.selectedImage) != nil {
+                        ImagePanel(model: model, engine: model.engine)
                             .background(Color(nsColor: .windowBackgroundColor))
                     } else if showStyle && model.selectedClip != nil {
                         CaptionStyleSheet(model: model, onDone: { showStyle = false })
@@ -64,8 +67,9 @@ struct ProjectView: View {
                     }
                 }
                 .frame(minWidth: 300, idealWidth: 400)
-                .onChange(of: showStyle) { _, v in if v { model.showThumbnail = false; model.selectedPopup = nil } }
+                .onChange(of: showStyle) { _, v in if v { model.showThumbnail = false; model.selectedPopup = nil; model.selectedImage = nil } }
                 .onChange(of: model.selectedPopup) { _, v in if v != nil { showStyle = false } }
+                .onChange(of: model.selectedImage) { _, v in if v != nil { showStyle = false } }
                 .onChange(of: model.showThumbnail) { _, v in if v { showStyle = false } }
             }
             .frame(maxHeight: .infinity)
@@ -112,7 +116,11 @@ struct ProjectView: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            Task { await model.addFiles(urls) }
+            // pictures go over the open clip at the playhead; videos and sound are added to the project
+            let pics = urls.filter(ImageOverlays.isPicture)
+            let media = urls.filter { !ImageOverlays.isPicture($0) }
+            if !pics.isEmpty { model.addImages(pics) }
+            if !media.isEmpty { Task { await model.addFiles(media) } }
             return true
         }
         .background(WindowReader { keys.window = $0 })
@@ -446,15 +454,41 @@ struct AngleButtons: View {
                         model.cutTo(angle: i)
                     }
                 }
+                // stacked looks: two cameras at once
+                ForEach(Array(model.project.stackCodes.enumerated()), id: \.element) { k, code in
+                    let showing = now == code
+                    let key = model.project.videoIndices.count + k + 1
+                    let name = model.project.cameraLongName(code)
+                    seg(model.project.cameraName(code), selected: !auto && showing, live: false,
+                        color: cameraColors(model.project, code).first ?? Brand.green, glyph: cameraColors(model.project, code),
+                        help: (forSel ? "Show \(name) stacked for the selected stretch"
+                               : inClip ? "Cut to \(name), stacked, at the playhead. Select a stretch on the timeline first to change just that part."
+                                      : "Watch \(name), stacked") + (key <= 9 ? " (\(key))" : "")) {
+                        model.cutTo(angle: code)
+                    }
+                }
             }
             .padding(2)
             .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+            if model.project.videoIndices.count >= 2 {
+                Button { model.showStacks.toggle() } label: {
+                    Image(systemName: model.project.stackList.isEmpty ? "rectangle.split.1x2" : "slider.horizontal.3")
+                }
+                .buttonStyle(.borderless)
+                .help(model.project.stackList.isEmpty ? "Stacked looks: show two cameras at once, one above the other" : "Stacked looks: make another, or change which camera is on top")
+                .popover(isPresented: $model.showStacks, arrowEdge: .top) { StacksPopover(model: model) }
+            }
         }
     }
 
-    func seg(_ title: String, selected: Bool, live: Bool, color: Color, help: String, action: @escaping () -> Void) -> some View {
+    func seg(_ title: String, selected: Bool, live: Bool, color: Color, glyph: [Color]? = nil, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
+            HStack(spacing: 4) {
+                if let g = glyph {
+                    StackGlyph(colors: selected ? [.white, .white.opacity(0.7)] : g).frame(width: 8, height: 12)
+                }
+                Text(title)
+            }
                 .font(.callout.weight(selected || live ? .semibold : .regular))
                 .foregroundStyle(selected ? Color.white : (live ? color : Color.primary))
                 .frame(minWidth: title.count > 1 ? 40 : 26)
@@ -668,6 +702,7 @@ func handleKey(_ model: ProjectModel, _ e: NSEvent) -> Bool {
     case 51, 117:                                                                  // delete
         if model.tlSel != nil { model.cutTimelineSelection(); return true }
         if model.selectedClip != nil, let id = model.selectedPopup { model.removePopup(id); return true }
+        if model.selectedClip != nil, let id = model.selectedImage { model.removeImage(id); return true }
         if model.selectedClip != nil, let id = model.selectedCaption { model.deleteCaption(id); return true }
         if model.selectedClip != nil, model.selection != nil { model.cutSelection(); return true }
         return false
@@ -675,6 +710,7 @@ func handleKey(_ model: ProjectModel, _ e: NSEvent) -> Bool {
         if model.followPicking { model.followPicking = false; return true }
         if model.editingWords != nil { model.editingWords = nil; return true }
         if model.selectedPopup != nil { model.selectPopup(nil); return true }
+        if model.selectedImage != nil { model.selectImage(nil); return true }
         if model.selectedCaption != nil { model.selectedCaption = nil; return true }
         if model.tlSel != nil { model.tlSel = nil; return true }
         if model.selection != nil { model.selection = nil; return true }
@@ -692,10 +728,11 @@ func handleKey(_ model: ProjectModel, _ e: NSEvent) -> Bool {
     }
     let chars = (e.charactersIgnoringModifiers ?? "").lowercased()
     switch chars {
-    case "1", "2", "3", "4":
+    case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+        // the cameras, then the stacked looks
         let k = Int(chars)! - 1
-        let vids = model.project.videoIndices
-        if k < vids.count { model.cutTo(angle: vids[k]) }
+        let cams = model.project.cameraCodes
+        if k < cams.count { model.cutTo(angle: cams[k]) }
         return true
     case "0", "`": model.cutTo(angle: nil); return true
     case "c":

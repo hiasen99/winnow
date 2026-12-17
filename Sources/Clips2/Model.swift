@@ -235,6 +235,10 @@ struct Clip: Codable, Identifiable, Hashable {
     var popups: [FollowPopup]? = nil
     /// Framing that follows a point picked in the picture (Follow… in the framing pop-over). (optional so older projects still load)
     var follows: [FollowTrack]? = nil
+    /// How the project's stacked looks are framed in this clip (each camera's part, caption height). (optional so older projects still load)
+    var stackFraming: [StackFraming]? = nil
+    /// Pictures laid over the picture for a while (the sound keeps playing). (optional so older projects still load)
+    var images: [ImageOverlay]? = nil
 
     /// Earliest / latest kept moment in the recording (with blocks moved, not necessarily where it starts / ends playing).
     var start: Double { ranges.lazy.map { $0.start }.min() ?? 0 }
@@ -700,6 +704,8 @@ struct Project: Codable {
     var thumbnailStyle: ThumbnailStyle? = nil
     /// The project's brand (from the brand library): who follow popups are for. nil = none picked.
     var brandID: UUID? = nil
+    /// Stacked looks: two cameras on screen at once, one above the other, picked like a camera. (optional so older projects still load)
+    var stacks: [CameraStack]? = nil
 
     enum Stage: String, Codable { case new, synced, transcribed }
 

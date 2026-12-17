@@ -10,10 +10,10 @@ struct ClipInspector: View {
     var body: some View {
         if let clip = model.selectedClip {
             VStack(alignment: .leading, spacing: 8) {
-                // position, popups and thumbnail side by side; the details open from each
+                // position, overlays (pictures + popups) and thumbnail side by side; the details open from each
                 HStack(alignment: .top, spacing: 6) {
                     PositionTile(model: model, engine: model.engine, clip: clip)
-                    PopupsTile(model: model, clip: clip)
+                    OverlaysTile(model: model, clip: clip)
                     ThumbnailTile(model: model, engine: model.engine, clip: clip)
                 }
                 GrabsRow(model: model)
@@ -41,7 +41,7 @@ struct ShotScopeRow: View {
 
     var body: some View {
         let pc = model.shotAtPlayhead
-        let cam = pc.map { model.project.angles[$0.angle].shortName } ?? ""
+        let cam = pc.map { model.project.cameraName($0.angle) } ?? ""
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Text("Frame").font(.caption).foregroundStyle(.secondary)
@@ -82,7 +82,10 @@ struct FramingPopover: View {
                         Spacer()
                         Menu("More") {
                             Button("Reset every camera to centre") {
-                                model.updateClip { c in c.framing = model.project.angles.indices.map { c.framing(for: $0).pictureReset } }
+                                model.updateClip { c in
+                                    c.framing = model.project.angles.indices.map { c.framing(for: $0).pictureReset }
+                                    c.stackFraming = nil
+                                }
                             }
                             if let n = clip.shotFraming?.count, n > 0 {
                                 Button("Shots framed on their own (\(n)) back to their camera") { model.removeAllShotFraming() }
@@ -105,6 +108,8 @@ struct FramingPopover: View {
                             .help("Show the area social apps leave clear of their buttons and captions")
                     }
                     Divider()
+                    let here = model.stackAtPlayhead
+                    if let s = here { stackBox(clip, s, onScreen: true) }
                     FollowBox(model: model, engine: engine)
                     Picker("", selection: $model.frameScope) {
                         Text("Every shot").tag(ProjectModel.FrameScope.camera)
@@ -118,6 +123,9 @@ struct FramingPopover: View {
                     }
                     ForEach(model.project.videoIndices, id: \.self) { i in
                         cameraBox(clip, i)
+                    }
+                    ForEach(model.stacksInClip.filter { $0.id != here?.id }) { s in
+                        stackBox(clip, s, onScreen: false)
                     }
                 }
                 .padding(14)
@@ -156,14 +164,15 @@ struct FramingPopover: View {
     }
 
     /// Map + left/right, down/up and zoom sliders for one framing.
-    @ViewBuilder func framingControls(_ clip: Clip, _ i: Int, _ f: Framing, color: Color, set: @escaping (Framing) -> Void) -> some View {
-        let lim = model.framingLimits(angle: i, format: clip.format, zoom: f.zoom)
+    @ViewBuilder func framingControls(_ clip: Clip, _ i: Int, _ f: Framing, color: Color, render: CGSize? = nil, set: @escaping (Framing) -> Void) -> some View {
+        let rs = render ?? clip.format.renderSize
+        let lim = model.framingLimits(angle: i, render: rs, zoom: f.zoom)
         let canX = lim.x.upperBound - lim.x.lowerBound > 0.001
         let canY = lim.y.upperBound - lim.y.lowerBound > 0.001
         let ux = canX ? (lim.x.upperBound - min(lim.x.upperBound, max(lim.x.lowerBound, f.x))) / (lim.x.upperBound - lim.x.lowerBound) : 0.5
         let uy = canY ? (min(lim.y.upperBound, max(lim.y.lowerBound, f.y)) - lim.y.lowerBound) / (lim.y.upperBound - lim.y.lowerBound) : 0.5
         HStack(alignment: .top, spacing: 12) {
-            FramingMap(source: sourceSize(i), half: model.framingHalf(angle: i, format: clip.format, zoom: f.zoom), f: f, color: color)
+            FramingMap(source: sourceSize(i), half: model.framingHalf(angle: i, render: rs, zoom: f.zoom), f: f, color: color)
                 .frame(width: 96, height: 72)
                 .help("The whole camera picture. The coloured box is the part your clip shows.")
             VStack(alignment: .leading, spacing: 10) {
@@ -179,7 +188,7 @@ struct FramingPopover: View {
                              help: canY ? "Slide right and the picture moves up" : "The whole height is already in the frame. Zoom in or out to move it.",
                              set: { u in var g = f; g.y = lim.y.lowerBound + u * (lim.y.upperBound - lim.y.lowerBound); set(g) },
                              reset: { var g = f; g.y = 0.5; set(g) }, isDefault: abs(f.y - 0.5) < 0.002, parse: SliderParse.side("down", "up"))
-                zoomSlider(clip, i, f) { v in var g = f; g.zoom = v; set(g) }
+                zoomSlider(clip, i, f, render: rs) { v in var g = f; g.zoom = v; set(g) }
             }
         }
     }
@@ -239,9 +248,9 @@ struct FramingPopover: View {
     }
 
     /// Zoom: 1× fills the frame; below 1× the picture gets smaller with a blurred copy of it behind.
-    @ViewBuilder func zoomSlider(_ clip: Clip, _ i: Int, _ f: Framing, set: @escaping (Double) -> Void) -> some View {
-        let zr = model.zoomRange(angle: i, format: clip.format)
-        let fit = model.fitZoom(angle: i, format: clip.format)
+    @ViewBuilder func zoomSlider(_ clip: Clip, _ i: Int, _ f: Framing, render: CGSize? = nil, set: @escaping (Double) -> Void) -> some View {
+        let zr = model.zoomRange(angle: i, render: render ?? clip.format.renderSize)
+        let fit = model.fitZoom(angle: i, render: render ?? clip.format.renderSize)
         let ticks = [zr.lowerBound, 1, 1.5, 2, 2.5] + (fit < 0.98 && fit > zr.lowerBound + 0.02 ? [fit] : [])
         VStack(alignment: .leading, spacing: 3) {
             ScaledSlider(title: "Zoom", value: min(zr.upperBound, max(zr.lowerBound, f.zoom)), range: zr, enabled: true,
@@ -262,14 +271,64 @@ struct FramingPopover: View {
     }
 
     /// "Fit": zoom out until the whole camera picture shows (only when it doesn't already, e.g. a wide camera in a tall clip).
-    @ViewBuilder func fitButton(_ clip: Clip, _ i: Int, _ f: Framing, set: @escaping (Framing) -> Void) -> some View {
-        let fit = model.fitZoom(angle: i, format: clip.format)
+    @ViewBuilder func fitButton(_ clip: Clip, _ i: Int, _ f: Framing, render: CGSize? = nil, set: @escaping (Framing) -> Void) -> some View {
+        let fit = model.fitZoom(angle: i, render: render ?? clip.format.renderSize)
         if fit < 0.98 {
             Button("Fit") { var g = f; g.zoom = fit; g.x = 0.5; g.y = 0.5; set(g) }
                 .controlSize(.small)
                 .disabled(abs(f.zoom - fit) < 0.005 && abs(f.x - 0.5) < 0.002 && abs(f.y - 0.5) < 0.002)
                 .help("Zoom out until the whole camera picture fits in the frame, with a blurred copy of it filling the space behind")
         }
+    }
+
+    /// A stacked look in this clip: each camera's place in its part of the frame, and the caption height.
+    @ViewBuilder func stackBox(_ clip: Clip, _ s: CameraStack, onScreen: Bool) -> some View {
+        let p = model.project
+        let code = p.stackCode(id: s.id) ?? CameraStack.firstCode
+        let ownCaption = clip.stackFramingIndex(s.id).flatMap { clip.stackFraming?[$0].captionY }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                StackGlyph(colors: cameraColors(p, code)).frame(width: 10, height: 14)
+                Text("Stacked · \(p.cameraLongName(code))").font(.callout.weight(.medium))
+                if onScreen { Text("on screen").font(.caption).foregroundStyle(Brand.green) }
+                Spacer()
+                Button("Look…") { model.showFraming = false; model.showStacks = true }
+                    .controlSize(.small)
+                    .help("Which camera is on top, where they meet, and the line between them (for every clip)")
+            }
+            ForEach([true, false], id: \.self) { top in
+                let cam = top ? s.top : s.bottom
+                let color = angleColors[cam % angleColors.count]
+                let render = model.stackPartRender(s, format: clip.format, top: top)
+                let f = clip.stackPartFraming(s, top: top)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Circle().fill(color).frame(width: 8, height: 8)
+                        Text("\(top ? "Top" : "Bottom") · \(p.angles[cam].name)").font(.caption.weight(.semibold))
+                        Spacer()
+                        fitButton(clip, cam, f, render: render) { g in model.setStackPartFraming(s.id, top: top, g) }
+                        Button("Reset") { model.setStackPartFraming(s.id, top: top, nil) }
+                            .controlSize(.small)
+                            .disabled(!clip.stackPartIsOwn(s, top: top))
+                            .help("Back to the camera's own left / right position, not zoomed")
+                    }
+                    framingControls(clip, cam, f, color: color, render: render) { g in model.setStackPartFraming(s.id, top: top, g) }
+                }
+            }
+            ScaledSlider(title: "Captions while this look is showing", value: clip.stackCaptionY(s), range: 0.15...0.85, enabled: true,
+                         ends: ("Higher", "Lower"), ticks: [0.15, 0.325, 0.5, 0.675, 0.85],
+                         readout: ownCaption == nil ? "on the seam" : "\(Int((clip.stackCaptionY(s) * 100).rounded()))% down",
+                         help: "Where the captions sit while this stacked look is on screen. Reset puts them back on the seam between the two cameras.",
+                         set: { v in model.setStackCaptionY(s.id, v) },
+                         reset: { model.setStackCaptionY(s.id, nil) }, isDefault: ownCaption == nil, parse: SliderParse.percentDown)
+                .padding(.top, 2)
+            Text(onScreen ? "Drag the picture in the viewer: the top half moves the top camera, the bottom half the bottom one."
+                          : "Used in this clip, not under the playhead right now.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .background(Brand.green.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Brand.green.opacity(onScreen ? 0.6 : 0.25), lineWidth: 1))
     }
 
     func sourceSize(_ i: Int) -> CGSize {

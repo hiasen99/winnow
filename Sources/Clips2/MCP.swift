@@ -5,7 +5,7 @@ import Foundation
 /// (ControlClient starts Clips 2 in the background if it isn't open).
 enum MCPServer {
 
-    static let version = "0.6"
+    static let version = "0.8"
 
     static var instructions: String {
         """
@@ -28,6 +28,8 @@ enum MCPServer {
         camera.set and sound.set take from/to (recording seconds) to change exactly one stretch. clip_inspect lists the clip's shots \
         (one camera between cuts); framing.set with shot: <seconds inside it> frames that one shot on its own (when someone moves). \
         framing.set zoom below 1 (or zoom: "fit") zooms out: the picture gets smaller than the frame with a blurred copy of the camera behind it. \
+        Stacked looks show two cameras at once, one above the other (stack.add {top, bottom, seam, line}); each is a camera choice like A or B \
+        (camera.set camera: "A/B" or "stack 2", for a stretch with from/to), and stack.frame places each camera inside its half for one clip. \
         framing.follow picks something in the picture (time + frameX/frameY where render_frame shows it) and tracks it: the framing then moves so it stays put \
         when the camera drifts, pans or zooms (lockSize for zooms). clip_inspect 'follows' shows where it was lost or ran off the picture; pick again there.
         render_frame shows a frame exactly as it will export, so check your changes with it. \
@@ -39,6 +41,10 @@ enum MCPServer {
         or "youtube" (a bar with picture, name, Subscribe button and bell). It springs in, the button gets tapped (Follow → Following; Subscribe → Subscribed, then the bell rings) \
         and springs out. Popups use the project's brand (brand.use); brands (brand.list / brand.set: name, @handle, profile picture, colours, button words, \
         and a caption / thumbnail look that comes with them) are shared by every project. Check one with render_frame at its tapsAt time.
+        Pictures over a clip: image.add {path, seconds, length, fit} lays a picture file over the clip for a while (the clip's sound keeps playing; \
+        captions and popups stay on top): fit "fill" covers the frame, "fit" shows the whole picture with a blurred copy behind, "placed" (position / x, y / size) \
+        puts it anywhere at its own size (picture-in-picture, a logo, a slide). image.set changes one (opacity, fade, rounded, shadow, or a new path); image.remove deletes it. \
+        clip_inspect 'images' lists them; check with render_frame.
         export.video / export.audio / export.srt export clips (also "use" for every clip marked Use — the Export Marked Use button in the clip list) in the background; export.status follows them.
         """
     }

@@ -87,12 +87,18 @@ enum CompositionBuilder {
             let mS = g(piece.masterStart), mE = g(piece.masterStart + piece.duration)
             let oS = outCursor, len = max(0, mE - mS)
             outCursor += len
-            guard len > 0, let l = loaded[piece.angle], let src = l.video, let track = vTracks[piece.angle] else { continue }
-            let off = g(p.angles[piece.angle].offset)
-            let s0 = max(0, mS + off), s1 = min(g(l.duration), mE + off)
-            guard s1 > s0 + 48 else { continue }        // under a millisecond of picture: leave it black
-            try track.insertTimeRange(CMTimeRange(start: ct(s0), end: ct(s1)), of: src, at: ct(oS + (s0 - (mS + off))))
-            visible.append((CMTimeRange(start: ct(oS), end: ct(oS + len)), piece))
+            guard len > 0 else { continue }
+            // a stacked look plays both of its cameras at once
+            var shown = false
+            for a in p.stack(code: piece.angle)?.cameras ?? [piece.angle] {
+                guard a >= 0, a < loaded.count, let l = loaded[a], let src = l.video, let track = vTracks[a] else { continue }
+                let off = g(p.angles[a].offset)
+                let s0 = max(0, mS + off), s1 = min(g(l.duration), mE + off)
+                guard s1 > s0 + 48 else { continue }        // under a millisecond of picture: leave it black
+                try track.insertTimeRange(CMTimeRange(start: ct(s0), end: ct(s1)), of: src, at: ct(oS + (s0 - (mS + off))))
+                shown = true
+            }
+            if shown { visible.append((CMTimeRange(start: ct(oS), end: ct(oS + len)), piece)) }
         }
         let totalS = outCursor
         let total = Double(totalS) / Double(ts)
@@ -145,7 +151,28 @@ enum CompositionBuilder {
             let ins = AVMutableVideoCompositionInstruction()
             ins.timeRange = r
             ins.backgroundColor = CGColor(gray: 0, alpha: 1)
-            if let track = vTracks[angle], let l = loaded[angle] {
+            if let s = p.stack(code: angle) {
+                // stacked look: each camera framed inside its own part of the frame (Core Image compositor)
+                let parts = s.panels(render: render)
+                var panels: [FramePanel] = []
+                for (isTop, rect) in [(true, parts.top), (false, parts.bottom)] {
+                    let a = isTop ? s.top : s.bottom
+                    guard a < loaded.count, let track = vTracks[a], let l = loaded[a] else { continue }
+                    let f = clip?.stackPartFraming(s, top: isTop) ?? Framing()
+                    let move = CGAffineTransform(translationX: rect.minX, y: rect.minY)
+                    panels.append(FramePanel(
+                        trackID: track.trackID,
+                        transform: placement(l, render: rect.size, framing: f).concatenating(move),
+                        background: f.zoom < 0.999 ? placement(l, render: rect.size, framing: Framing()).concatenating(move) : nil,
+                        rect: rect))
+                }
+                framed[ObjectIdentifier(ins)] = FramedInstruction(
+                    timeRange: r, trackID: kCMPersistentTrackID_Invalid, transform: .identity, background: nil, renderSize: render,
+                    panels: panels, fills: parts.line.map { [FrameFill(rect: $0, color: s.lineRGBA.cgColor)] } ?? [])
+                instructions.append(ins)
+                continue
+            }
+            if let track = vTracks[angle], angle < loaded.count, let l = loaded[angle] {
                 let li = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
                 // the shot's own framing if it has one, else the camera's
                 let framing = fmt == nil ? Framing() : (clip?.framing(forShotFrom: piece.masterStart, to: piece.masterStart + piece.duration, angle: angle) ?? Framing())
@@ -172,7 +199,7 @@ enum CompositionBuilder {
         }
         // instructions must cover the whole timeline with no gaps
         instructions = fillGaps(instructions, total: endT)
-        if framed.values.contains(where: { $0.background != nil || $0.motion.count > 1 }) {
+        if framed.values.contains(where: { $0.background != nil || $0.motion.count > 1 || !$0.panels.isEmpty }) {
             vc.customVideoCompositorClass = FramingCompositor.self
             vc.instructions = instructions.map { ins in
                 if let f = framed[ObjectIdentifier(ins)] { f.timeRange = ins.timeRange; return f }

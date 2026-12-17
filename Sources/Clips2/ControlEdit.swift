@@ -78,8 +78,95 @@ extension Control {
         }
         if ["auto", "automatic", "speaker", "follow"].contains(s.lowercased()) { return nil }
         if let i = sourceIndex(p, s), p.angles[i].isVideo { return i }
+        if let code = stackCodeFor(p, s) { return code }
         if let sp = p.speakers.first(where: { $0.name.lowercased() == s.lowercased() }) { return sp.angle }
-        throw ControlError("No camera called \"\(s)\". Cameras: \(sourceNames(p, video: true)), or \"auto\".")
+        throw ControlError("No camera called \"\(s)\". Cameras: \(sourceNames(p, video: true))" + (p.stackCodes.isEmpty ? "" : ", stacked looks: " + p.stackCodes.map { p.cameraName($0) }.joined(separator: ", ")) + ", or \"auto\".")
+    }
+
+    /// A stacked look by name: "A/B", "A over B", "stack 2", "stacked A/B", or "stack" (the first one).
+    static func stackCodeFor(_ p: Project, _ s: String) -> Int? {
+        var k = s.lowercased().replacingOccurrences(of: " ", with: "")
+        var said = false
+        for pre in ["stacked", "stack", "look"] where k.hasPrefix(pre) { k = String(k.dropFirst(pre.count)); said = true; break }
+        if k.isEmpty { return said ? p.stackCodes.first : nil }
+        if said, let n = Int(k) { let code = Project.stackCode(n - 1); return p.stack(code: code) != nil ? code : nil }
+        for code in p.stackCodes {
+            guard let st = p.stack(code: code) else { continue }
+            let t = key(p.angles[st.top].shortName), b = key(p.angles[st.bottom].shortName)
+            if ["\(t)/\(b)", "\(t)over\(b)", "\(t)+\(b)", "\(t)on\(b)", "\(t)above\(b)"].contains(k) { return code }
+        }
+        return nil
+    }
+    /// top / bottom for stack.add: one real camera (nil = not given).
+    static func stackCamera(_ p: Project, _ a: Args, _ key: String) throws -> Int? {
+        guard a.has(key) else { return nil }
+        guard let i = try cameraIndex(p, a.d[key]), p.angles.indices.contains(i) else { throw ControlError("\(key) has to be one camera: \(sourceNames(p, video: true)).") }
+        return i
+    }
+    /// seam / line / lineColor for stack.add and stack.set.
+    static func applyStackLook(_ m: ProjectModel, _ id: UUID, _ a: Args) throws {
+        var seam: Double? = nil, line: Double?? = nil, color: RGBA? = nil
+        if let s = a.num("seam") { seam = min(CameraStack.splitRange.upperBound, max(CameraStack.splitRange.lowerBound, s)) }
+        if let s = a.str("line")?.lowercased() {
+            switch s {
+            case "none", "off", "no": line = Double??.some(nil)
+            case "thin": line = Double??.some(0.004)
+            case "thick": line = Double??.some(0.012)
+            default:
+                guard let v = Double(s) else { throw ControlError("line is \"none\", \"thin\", \"thick\" or a thickness 0…0.03.") }
+                line = Double??.some(v > 0 ? min(0.03, v) : nil)
+            }
+        } else if let v = a.num("line") { line = Double??.some(v > 0 ? min(0.03, v) : nil) }
+        if let hex = a.str("lineColor") {
+            var h = hex.trimmingCharacters(in: .whitespaces); if h.hasPrefix("#") { h.removeFirst() }
+            guard h.count == 6, let n = Int(h, radix: 16) else { throw ControlError("lineColor is \"#RRGGBB\".") }
+            color = RGBA(r: Double((n >> 16) & 255) / 255, g: Double((n >> 8) & 255) / 255, b: Double(n & 255) / 255)
+        }
+        guard seam != nil || line != nil || color != nil else { return }
+        m.changeStack(id) { s in
+            if let seam { s.split = abs(seam - 0.5) < 0.001 ? nil : seam }
+            if let line { s.line = line }
+            if let color { s.lineColor = color }
+        }
+    }
+    /// A stacked look for the stack.* commands: {look: "A/B" | number (1 = first)}.
+    static func stackArg(_ p: Project, _ v: Any?) throws -> (index: Int, stack: CameraStack) {
+        let list = p.stackList
+        guard !list.isEmpty else { throw ControlError("This project has no stacked looks yet (stack.add makes one).") }
+        if v == nil, list.count == 1 { return (0, list[0]) }
+        if let n = (v as? NSNumber)?.intValue ?? (v as? String).flatMap({ Int($0) }) {
+            guard list.indices.contains(n - 1) else { throw ControlError("Stacked looks are numbered 1–\(list.count).") }
+            return (n - 1, list[n - 1])
+        }
+        if let s = v as? String, let code = stackCodeFor(p, s.lowercased().hasPrefix("stack") ? s : "stack" + s) ?? stackCodeFor(p, s) {
+            let k = code - CameraStack.firstCode
+            return (k, list[k])
+        }
+        throw ControlError("Say which stacked look: {\"look\": number or \"A/B\"}. Looks: " + list.indices.map { "\($0 + 1) = \(p.cameraName(Project.stackCode($0)))" }.joined(separator: ", ") + ".")
+    }
+    static func stackList(_ p: Project) -> [[String: Any]] {
+        p.stackList.enumerated().map { k, s -> [String: Any] in
+            let code = Project.stackCode(k)
+            var e: [String: Any] = ["number": k + 1, "camera": p.cameraName(code), "top": p.cameraName(s.top), "bottom": p.cameraName(s.bottom),
+                                    "seam": r3(s.seam), "line": s.lineThickness > 0 ? r3(s.lineThickness) as Any : "none"]
+            if s.lineThickness > 0 { e["lineColor"] = String(format: "#%02X%02X%02X", Int(s.lineRGBA.r * 255), Int(s.lineRGBA.g * 255), Int(s.lineRGBA.b * 255)) }
+            if p.stack(code: code) == nil { e["problem"] = "needs two different cameras" }
+            return e
+        }
+    }
+    static func stackFramingInfo(_ m: ProjectModel, _ c: Clip) -> [[String: Any]] {
+        let p = m.project
+        return p.stackCodes.compactMap { code -> [String: Any]? in
+            guard let s = p.stack(code: code) else { return nil }
+            func part(_ top: Bool) -> [String: Any] {
+                let f = c.stackPartFraming(s, top: top)
+                return ["camera": p.cameraName(top ? s.top : s.bottom), "x": r3(f.x), "y": r3(f.y), "zoom": r3(f.zoom),
+                        "own": c.stackPartIsOwn(s, top: top)]
+            }
+            let own = c.stackFramingIndex(s.id).flatMap { c.stackFraming?[$0].captionY }
+            return ["look": p.cameraName(code), "top": part(true), "bottom": part(false),
+                    "captionHeight": own.map { r3($0) as Any } ?? "on the seam (\(r3(s.seam)))"]
+        }
     }
 
     static func soundList(_ p: Project, _ v: Any?) throws -> [Bool] {
@@ -421,8 +508,8 @@ extension Control {
 
         // Camera
 
-        ControlCommand(id: "camera.set", label: "Use a Camera", menu: "Transport ▸ Camera (Auto / A / B / C)", key: "⌘1 / ⌘2 / ⌘0", changesProject: true,
-                       params: "{clip?, camera: \"A\" | \"B\" | … | \"auto\" (or a speaker's name = their camera); from?, to?: recording seconds. Without from/to it's the whole clip. With them, only that stretch changes and the camera before 'to' carries on after it.}",
+        ControlCommand(id: "camera.set", label: "Use a Camera", menu: "Transport ▸ Camera (Auto / A / B / C / stacked looks)", key: "⌘1 / ⌘2 / ⌘0", changesProject: true,
+                       params: "{clip?, camera: \"A\" | \"B\" | … | a stacked look (\"A/B\", \"stack 2\"; see stack.add) | \"auto\" (or a speaker's name = their camera); from?, to?: recording seconds. Without from/to it's the whole clip. With them, only that stretch changes and the camera before 'to' carries on after it.}",
                        enabled: { hasClips($0) },
                        run: { app, a in
             let m = try model(app)
@@ -493,6 +580,94 @@ extension Control {
             return "\"\(c.title)\" uses the default sound: " + heard(d, m.project).joined(separator: " + ") + "."
         }),
 
+        // Stacked looks (two cameras at once, one above the other)
+
+        ControlCommand(id: "stack.add", label: "New Stacked Look", menu: "Transport ▸ Camera ▸ stacked looks button", changesProject: true,
+                       params: "{top?: \"A\", bottom?: \"B\" (default: the first pair of cameras that has no look yet), seam?: 0.3…0.7 (where they meet, fraction of the frame from the top; default 0.5), line?: \"none\" | \"thin\" | \"thick\" | thickness 0…0.03, lineColor?: \"#RRGGBB\"}. The look is then a camera choice like A or B (camera.set camera: \"A/B\").",
+                       enabled: { ($0.claude?.project.videoIndices.count ?? 0) >= 2 },
+                       run: { app, a in
+            let m = try model(app)
+            let p = m.project
+            let t = try stackCamera(p, a, "top"), b = try stackCamera(p, a, "bottom")
+            if let t, let b, t == b { throw ControlError("top and bottom have to be two different cameras.") }
+            guard m.addStack() != nil else { throw ControlError("A stacked look needs two cameras.") }
+            let k = m.project.stackList.count - 1
+            let id = m.project.stackList[k].id
+            if t != nil || b != nil {
+                m.changeStack(id) { s in
+                    if let t { if s.bottom == t { s.bottom = s.top }; s.top = t }
+                    if let b { if s.top == b { s.top = s.bottom }; s.bottom = b }
+                }
+            }
+            try applyStackLook(m, id, a)
+            return ["made": stackList(m.project)[k], "note": "Use it with camera.set {camera: \"\(m.project.cameraName(Project.stackCode(k)))\"}; frame each half per clip with stack.frame."] as [String: Any]
+        }),
+        ControlCommand(id: "stack.set", label: "Change a Stacked Look", menu: "Stacked looks pop-over", changesProject: true,
+                       params: "{look: number or \"A/B\", top?, bottom?: camera (picking the other one's camera swaps them), swap?: true, seam?: 0.3…0.7, line?: \"none\" | \"thin\" | \"thick\" | 0…0.03, lineColor?: \"#RRGGBB\"}. Changes the look in every clip that uses it.",
+                       enabled: { !($0.claude?.project.stackList.isEmpty ?? true) },
+                       run: { app, a in
+            let m = try model(app)
+            let p = m.project
+            let (k, st) = try stackArg(p, a.d["look"])
+            if a.bool("swap") == true { m.swapStack(st.id) }
+            for (key, isTop) in [("top", true), ("bottom", false)] where a.has(key) {
+                guard let i = try cameraIndex(p, a.d[key]), p.angles.indices.contains(i) else { throw ControlError("\(key) has to be one camera: \(sourceNames(p, video: true)).") }
+                m.changeStack(st.id) { s in
+                    if isTop { if s.bottom == i { s.bottom = s.top }; s.top = i } else { if s.top == i { s.top = s.bottom }; s.bottom = i }
+                }
+            }
+            try applyStackLook(m, st.id, a)
+            return stackList(m.project)[k]
+        }),
+        ControlCommand(id: "stack.remove", label: "Remove a Stacked Look", menu: "Stacked looks pop-over ▸ trash", changesProject: true,
+                       params: "{look: number or \"A/B\"} (wherever a clip used it, the camera goes back to automatic)",
+                       enabled: { !($0.claude?.project.stackList.isEmpty ?? true) },
+                       run: { app, a in
+            let m = try model(app)
+            let (_, st) = try stackArg(m.project, a.d["look"])
+            m.removeStack(st.id)
+            return m.notice ?? "Removed."
+        }),
+        ControlCommand(id: "stack.frame", label: "Frame a Stacked Look", menu: "Framing… ▸ Stacked", changesProject: true,
+                       params: "{clip?, look?: number or \"A/B\" (default: the only one), part: \"top\" | \"bottom\", leftRight?: 0…1, downUp?: 0…1, zoom?: 0.5…2.5 or \"fit\", reset?: true (back to the camera's own left/right position, not zoomed); captionHeight?: 0.15…0.85 or \"seam\" (no part needed)}. Each camera is framed inside its own part of the frame, for this clip.",
+                       enabled: { hasClips($0) && !($0.claude?.project.stackList.isEmpty ?? true) },
+                       run: { app, a in
+            let m = try model(app)
+            let c = try targetClip(m, a)
+            let (_, st) = try stackArg(m.project, a.d["look"])
+            var said: [String] = []
+            if let s = a.str("captionHeight"), ["seam", "default", "reset", "none"].contains(s.lowercased()) {
+                change(m, c.id) { $0.changeStackFraming(st.id) { $0.captionY = nil } }; said.append("captions on the seam")
+            } else if let h = a.num("captionHeight") {
+                let y = min(0.85, max(0.15, h))
+                change(m, c.id) { $0.changeStackFraming(st.id) { $0.captionY = y } }; said.append(String(format: "captions at %.2f", y))
+            }
+            if let part = a.str("part")?.lowercased() {
+                guard part == "top" || part == "bottom" else { throw ControlError("part is \"top\" or \"bottom\".") }
+                let top = part == "top"
+                let cam = top ? st.top : st.bottom
+                let render = st.panelSize(render: c.format.renderSize, top: top)
+                if a.bool("reset") == true {
+                    change(m, c.id) { $0.changeStackFraming(st.id) { if top { $0.top = nil } else { $0.bottom = nil } } }
+                    said.append("\(part) back to the camera's own position")
+                } else {
+                    var f = c.stackPartFraming(st, top: top)
+                    if let z = a.num("zoom") { let zr = m.zoomRange(angle: cam, render: render); f.zoom = min(zr.upperBound, max(zr.lowerBound, z)) }
+                    if a.str("zoom")?.lowercased() == "fit" { f.zoom = m.fitZoom(angle: cam, render: render) }
+                    let lim = m.framingLimits(angle: cam, render: render, zoom: f.zoom)
+                    if let u = a.num("leftRight") { f.x = lim.x.upperBound - min(1, max(0, u)) * (lim.x.upperBound - lim.x.lowerBound) }
+                    if let u = a.num("downUp") { f.y = lim.y.lowerBound + min(1, max(0, u)) * (lim.y.upperBound - lim.y.lowerBound) }
+                    f.x = min(lim.x.upperBound, max(lim.x.lowerBound, f.x)); f.y = min(lim.y.upperBound, max(lim.y.lowerBound, f.y))
+                    let set = f
+                    change(m, c.id) { $0.changeStackFraming(st.id) { if top { $0.top = set } else { $0.bottom = set } } }
+                    said.append(String(format: "%@ (%@): zoom %.2f×, centre x %.2f y %.2f", part, m.project.cameraName(cam), set.zoom, set.x, set.y))
+                }
+            } else if said.isEmpty {
+                throw ControlError("Pass part: \"top\" | \"bottom\" with leftRight / downUp / zoom / reset, or captionHeight.")
+            }
+            return "Stacked \(m.project.cameraName(m.project.stackCode(id: st.id) ?? 0)) in \"\(c.title)\": " + said.joined(separator: "; ") + "."
+        }),
+
         // Framing
 
         ControlCommand(id: "framing.set", label: "Adjust Framing", menu: "Clip inspector ▸ Adjust framing…", changesProject: true,
@@ -503,6 +678,7 @@ extension Control {
             let c = try targetClip(m, a)
             if a.has("shot") { return try frameShot(m, c, a) }
             guard let i = try cameraIndex(m.project, a.d["camera"]) else { throw ControlError("Pick one camera for framing.") }
+            if CameraStack.isCode(i) { throw ControlError("That's a stacked look: frame its two cameras with stack.frame.") }
             var f = a.bool("reset") == true ? c.framing(for: i).pictureReset : c.framing(for: i)
             if let s = a.str("captionHeight"), ["style", "default", "none", "reset"].contains(s.lowercased()) { f.captionY = nil }
             else if let h = a.num("captionHeight") { f.captionY = min(0.85, max(0.15, h)) }
@@ -556,6 +732,7 @@ extension Control {
             let m = try model(app)
             let i = try speakerIndex(m.project, a.d["speaker"])
             guard let cam = try cameraIndex(m.project, a.d["camera"]) else { throw ControlError("Pick one camera, not auto.") }
+            if CameraStack.isCode(cam) { throw ControlError("A speaker's camera has to be one real camera, not a stacked look.") }
             m.edit { $0.speakers[i].angle = cam; $0.speakerCamerasByHand = true }
             return "\(m.project.speakers[i].name) → camera \(angleName(cam, m.project))."
         }),

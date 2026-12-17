@@ -168,6 +168,8 @@ final class PlayerNSView: NSView {
     var onPinch: ((CGFloat) -> Void)?
     var onDragEnd: (() -> Void)?
     var onDragBegin: (() -> Void)?
+    /// Where a framing drag / pinch starts (render pixels, y down): over a stacked look it picks the camera to move.
+    var onPress: ((CGPoint) -> Void)?
     private var lastDrag: NSPoint? = nil
     // follow popups: pick one with a click, drag it to move it
     var popupAt: ((CGPoint) -> UUID?)?
@@ -176,7 +178,13 @@ final class PlayerNSView: NSView {
     /// The picked popup's box (render pixels, top-left origin) to outline, when it's on screen.
     var popupOutline: CGRect? = nil
     private let popupSel = CAShapeLayer()
-    private var popDrag: (id: UUID, start: NSPoint, layer: CALayer?, origin: CGPoint, moved: Bool)? = nil
+    private var popDrag: (id: UUID, start: NSPoint, layer: CALayer?, origin: CGPoint, moved: Bool, image: Bool)? = nil
+    // pictures laid over the clip: pick one with a click, drag a placed one to move it, pinch over it to resize it
+    var imageAt: ((CGPoint) -> (id: UUID, movable: Bool)?)?
+    var onImagePick: ((UUID?) -> Void)?
+    var onImageMoved: ((UUID, CGFloat, CGFloat) -> Void)?
+    var onImagePinch: ((CGPoint, CGFloat, NSEvent.Phase) -> Bool)?
+    private var imagePinch = false
 
     /// A point in the view → render pixels (top-left origin).
     func renderPoint(_ p: NSPoint) -> CGPoint {
@@ -187,6 +195,10 @@ final class PlayerNSView: NSView {
         guard let root = captionHost?.sublayers?.first, let pops = root.sublayers?.first(where: { $0.name == "popups" }) else { return nil }
         return pops.sublayers?.first { $0.name == "popup:" + id.uuidString }
     }
+    private func imageLayer(_ id: UUID) -> CALayer? {
+        guard let root = captionHost?.sublayers?.first, let imgs = root.sublayers?.first(where: { $0.name == "images" }) else { return nil }
+        return imgs.sublayers?.first { $0.name == "image:" + id.uuidString }
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) {
@@ -195,14 +207,23 @@ final class PlayerNSView: NSView {
         if videoRect.contains(p), let id = popupAt?(renderPoint(p)) {
             onPopupPick?(id)
             let l = popupLayer(id)
-            popDrag = (id, p, l, l?.position ?? .zero, false)
+            popDrag = (id, p, l, l?.position ?? .zero, false, false)
             lastDrag = nil
             NSCursor.closedHand.set()
             return
         }
-        if videoRect.contains(p) { onPopupPick?(nil) }
+        if videoRect.contains(p), let hit = imageAt?(renderPoint(p)) {
+            onImagePick?(hit.id)
+            let l = hit.movable ? imageLayer(hit.id) : nil
+            popDrag = (hit.id, p, l, l?.position ?? .zero, false, true)
+            lastDrag = nil
+            if hit.movable { NSCursor.closedHand.set() }
+            return
+        }
+        if videoRect.contains(p) { onPopupPick?(nil); onImagePick?(nil) }
         guard videoRect.contains(p), canDrag?() == true else { lastDrag = nil; return }
         lastDrag = p
+        onPress?(renderPoint(p))
         onDragBegin?()
         NSCursor.closedHand.set()
     }
@@ -232,7 +253,8 @@ final class PlayerNSView: NSView {
             if d.moved {
                 let p = convert(e.locationInWindow, from: nil)
                 let k = videoRect.width / max(1, renderSize.width)
-                onPopupMoved?(d.id, (p.x - d.start.x) / k, -(p.y - d.start.y) / k)
+                if d.image { if d.layer != nil { onImageMoved?(d.id, (p.x - d.start.x) / k, -(p.y - d.start.y) / k) } }
+                else { onPopupMoved?(d.id, (p.x - d.start.x) / k, -(p.y - d.start.y) / k) }
             }
             needsLayout = true
             window?.invalidateCursorRects(for: self)
@@ -243,8 +265,15 @@ final class PlayerNSView: NSView {
         window?.invalidateCursorRects(for: self)
     }
     override func magnify(with e: NSEvent) {
+        // over the picked placed picture: resize it
+        if e.phase == .began { imagePinch = onImagePinch?(renderPoint(convert(e.locationInWindow, from: nil)), e.magnification, e.phase) ?? false; if imagePinch { return } }
+        else if imagePinch {
+            _ = onImagePinch?(renderPoint(convert(e.locationInWindow, from: nil)), e.magnification, e.phase)
+            if e.phase == .ended || e.phase == .cancelled { imagePinch = false }
+            return
+        }
         guard canDrag?() == true else { return }
-        if e.phase == .began { onDragBegin?() }
+        if e.phase == .began { onPress?(renderPoint(convert(e.locationInWindow, from: nil))); onDragBegin?() }
         onPinch?(e.magnification)
         if e.phase == .ended || e.phase == .cancelled { onDragEnd?() }
     }
@@ -338,6 +367,7 @@ struct PlayerView: NSViewRepresentable {
         if let m = model {
             v.canDrag = { [weak m] in m?.canDragFraming ?? false }
             v.onDragBegin = { [weak m] in m?.engine.pause(); m?.beginGesture() }
+            v.onPress = { [weak m] pt in m?.noteFramingPress(at: pt) }
             v.onDrag = { [weak m] dx, dy, k in m?.dragFraming(dx: dx, dy: dy, k: k) }
             v.onPinch = { [weak m] g in m?.pinchFraming(g) }
             v.onDragEnd = { [weak m] in m?.endGesture() }
@@ -348,7 +378,15 @@ struct PlayerView: NSViewRepresentable {
                 if m.selectedPopup != id { m.selectPopup(id) }
             }
             v.onPopupMoved = { [weak m] id, dx, dy in m?.movePopup(id, dx: dx, dy: dy) }
-            let outline = engine.isPlaying ? nil : m.selectedPopupRect
+            v.imageAt = { [weak m] pt in m?.imageAt(render: pt) }
+            v.onImagePick = { [weak m] id in
+                guard let m else { return }
+                if id != nil { m.engine.pause() }
+                if m.selectedImage != id { m.selectImage(id) }
+            }
+            v.onImageMoved = { [weak m] id, dx, dy in m?.moveImage(id, dx: dx, dy: dy) }
+            v.onImagePinch = { [weak m] pt, g, ph in m?.pinchImage(at: pt, by: g, phase: ph) ?? false }
+            let outline = engine.isPlaying ? nil : (m.selectedPopupRect ?? m.selectedImageRect)
             if outline != v.popupOutline { v.popupOutline = outline; v.needsLayout = true }
             v.window?.invalidateCursorRects(for: v)
         }

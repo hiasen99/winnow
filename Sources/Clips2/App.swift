@@ -227,6 +227,7 @@ struct Clips2App: App {
                 Button("Grab Frame / Un-grab  (G)") { app.active?.toggleGrab() }
                 Button("Save Grabbed Frames…") { if let m = app.active { Task { await m.saveGrabsAsking() } } }
                 Divider()
+                Button("Add Picture at Playhead…") { app.active?.chooseImageToAdd() }
                 Button("Add Follow Popup at Playhead") { app.active?.addPopup(.circle) }
                 Button("Add Subscribe Bar at Playhead") { app.active?.addPopup(.bar) }
                 Button("Brands…") { app.active?.showBrands = true }

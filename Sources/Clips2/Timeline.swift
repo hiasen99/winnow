@@ -15,8 +15,11 @@ struct TLLayout {
     var capsMode: Bool = false
     /// inside a clip with follow popups: a lane for them above the picture
     var popupsLane: Bool = false
+    /// inside a clip with pictures laid over it: a lane for them just above the picture
+    var imagesLane: Bool = false
 
     static let popupsH: CGFloat = 20
+    static let imagesH: CGFloat = 22
     static let rulerH: CGFloat = 22
     static let clipRowH: CGFloat = 15
     var clipsH: CGFloat { CGFloat(clipRows) * Self.clipRowH + 4 }
@@ -28,7 +31,10 @@ struct TLLayout {
     var rulerY: CGFloat { 0 }
     var clipsY: CGFloat { Self.rulerH }
     var popupsY: CGFloat { Self.rulerH + 1 }
-    var videoY: CGFloat { Self.rulerH + (hasClipsLane ? clipsH + 2 : (popupsLane ? Self.popupsH + 3 : 2)) }
+    var imagesY: CGFloat { Self.rulerH + 1 + (popupsLane ? Self.popupsH + 2 : 0) }
+    /// the lanes above the picture inside a clip (popups, pictures)
+    var overLanesH: CGFloat { (popupsLane ? Self.popupsH + 2 : 0) + (imagesLane ? Self.imagesH + 2 : 0) }
+    var videoY: CGFloat { Self.rulerH + (hasClipsLane ? clipsH + 2 : (overLanesH > 0 ? overLanesH + 1 : 2)) }
     var videoH: CGFloat { max(40, min(84, (height - videoY - Self.scrollH - wordsLaneH) * 0.5)) }
     var wordsY: CGFloat { videoY + videoH + 3 }
     var audioY: CGFloat { wordsY + wordsLaneH + 3 }
@@ -40,14 +46,15 @@ struct TLLayout {
     func t(_ x: CGFloat) -> Double { start + Double(x / max(1, width)) * vd }
 }
 
-enum TLZone { case ruler, clips, popups, video, words, audio, scroller }
+enum TLZone { case ruler, clips, popups, images, video, words, audio, scroller }
 
 extension TLLayout {
     func zone(_ y: CGFloat) -> TLZone {
         if y >= scrollY - 1 { return .scroller }
         if y < Self.rulerH { return .ruler }
         if hasClipsLane && y < videoY { return .clips }
-        if popupsLane && y < videoY { return .popups }
+        if popupsLane && y < (imagesLane ? imagesY - 1 : videoY) { return .popups }
+        if imagesLane && y < videoY { return .images }
         if y < wordsY - 1 { return .video }
         if y < audioY - 1 { return .words }
         return .audio
@@ -76,8 +83,9 @@ struct TimelinePanel: View {
     @State private var scrollGrab: Double = 0
     @State private var capPending: (id: UUID, mode: CaptionDrag.Mode, t: Double)? = nil
     @State private var popPending: (id: UUID, mode: CaptionDrag.Mode, t: Double)? = nil
+    @State private var imgPending: (id: UUID, mode: CaptionDrag.Mode, t: Double)? = nil
     @State private var movePending: (segment: Int, t: Double)? = nil
-    enum DragMode { case none, scrub, select, trim, scroll, capPending, capDrag, popPending, popDrag, movePending, moveBlock }
+    enum DragMode { case none, scrub, select, trim, scroll, capPending, capDrag, popPending, popDrag, imgPending, imgDrag, movePending, moveBlock }
 
     var engine: PlayerEngine { model.engine }
 
@@ -121,7 +129,8 @@ struct TimelinePanel: View {
         let rows = model.selectedClip == nil ? clipRows().count : 1
         return TLLayout(width: max(1, size.width), height: max(1, size.height), start: start, vd: max(0.001, vd),
                         hasClipsLane: model.selectedClip == nil && !model.project.clips.isEmpty, clipRows: max(1, rows),
-                        capsMode: model.selectedClip != nil, popupsLane: !(model.selectedClip?.popups ?? []).isEmpty)
+                        capsMode: model.selectedClip != nil, popupsLane: !(model.selectedClip?.popups ?? []).isEmpty,
+                        imagesLane: !(model.selectedClip?.images ?? []).isEmpty)
     }
 
     /// Clips on the full recording stacked so overlapping ones don't cover each other (up to 3 rows).
@@ -230,6 +239,25 @@ struct TimelinePanel: View {
         return best.map { ($0.0, $0.1) }
     }
 
+    /// The picture under the mouse on the pictures lane, and whether it's an edge (re-time) or the middle (move).
+    func imageHit(at p: CGPoint, _ L: TLLayout) -> (id: UUID, mode: CaptionDrag.Mode)? {
+        guard L.imagesLane, L.zone(p.y) == .images else { return nil }
+        var best: (UUID, CaptionDrag.Mode, CGFloat)? = nil
+        for o in model.clipImages {
+            let sp = model.imageSpan(o)
+            let xa = L.x(sp.start), xb = L.x(sp.end)
+            guard p.x >= xa - 5, p.x <= xb + 5 else { continue }
+            let edgeTol: CGFloat = xb - xa < 18 ? 3 : 6
+            var mode = CaptionDrag.Mode.move, score: CGFloat = 50
+            if abs(p.x - xa) <= edgeTol { mode = .start; score = abs(p.x - xa) }
+            else if abs(p.x - xb) <= edgeTol { mode = .end; score = abs(p.x - xb) }
+            else if !(p.x > xa && p.x < xb) { continue }
+            if o.id == model.selectedImage { score -= 1 }
+            if best == nil || score <= best!.2 { best = (o.id, mode, score) }
+        }
+        return best.map { ($0.0, $0.1) }
+    }
+
     func word(at p: CGPoint, _ L: TLLayout) -> TLWord? {
         let t = L.t(p.x)
         return model.tlWords().first { t >= $0.start - L.spp * 2 && t <= $0.end + L.spp * 2 }
@@ -242,6 +270,8 @@ struct TimelinePanel: View {
         if dragMode == .capDrag, let d = model.captionDrag { return d.mode == .move ? .closedHand : .resizeLeftRight }
         if dragMode == .popDrag, let d = model.popupDrag { return d.mode == .move ? .closedHand : .resizeLeftRight }
         if let h = popupHit(at: p, L) { return h.mode == .move ? .openHand : .resizeLeftRight }
+        if dragMode == .imgDrag, let d = model.imageDrag { return d.mode == .move ? .closedHand : .resizeLeftRight }
+        if let h = imageHit(at: p, L) { return h.mode == .move ? .openHand : .resizeLeftRight }
         if let c = caption(at: p, L) { return c.mode == .move ? .openHand : .resizeLeftRight }
         switch L.zone(p.y) {
         case .ruler: return marker(at: p, L) != nil || grab(at: p, L) != nil || thumbMark(at: p, L) != nil ? .pointingHand : .resizeLeftRight
@@ -285,6 +315,18 @@ struct TimelinePanel: View {
                 dragMode = .popPending
             } else {
                 model.selectPopup(nil)
+            }
+            return
+        }
+        if zone == .images {
+            if let hit = imageHit(at: p, L) {
+                model.tlSel = nil
+                model.selectedCaption = nil
+                model.selectImage(hit.id)
+                imgPending = (hit.id, hit.mode, t)
+                dragMode = .imgPending
+            } else {
+                model.selectImage(nil)
             }
             return
         }
@@ -366,6 +408,15 @@ struct TimelinePanel: View {
         case .popDrag:
             model.updatePopupDrag(toOutput: t, spp: L.spp)
             autoScroll(p.x, L)
+        case .imgPending:
+            if abs(p.x - dragStartX) > 3, let c = imgPending {
+                model.beginImageDrag(c.id, mode: c.mode, atOutput: c.t)
+                dragMode = .imgDrag
+                model.updateImageDrag(toOutput: t, spp: L.spp)
+            }
+        case .imgDrag:
+            model.updateImageDrag(toOutput: t, spp: L.spp)
+            autoScroll(p.x, L)
         case .movePending:
             if abs(p.x - dragStartX) > 3, let mp = movePending {
                 model.beginBlockMove(mp.segment, atOutput: mp.t)
@@ -404,6 +455,10 @@ struct TimelinePanel: View {
             // a click on a popup: pick it and show it in the viewer
             if let c = popPending { model.selectPopup(c.id, show: true) }
         case .popDrag: model.endPopupDrag()
+        case .imgPending:
+            // a click on a picture: pick it and show it in the viewer
+            if let c = imgPending { model.selectImage(c.id, show: true) }
+        case .imgDrag: model.endImageDrag()
         case .movePending:
             // just a click on the selected block: same as clicking any block
             model.tlSel = nil
@@ -414,6 +469,7 @@ struct TimelinePanel: View {
         }
         capPending = nil
         popPending = nil
+        imgPending = nil
         movePending = nil
         dragMode = .none
     }
@@ -482,6 +538,22 @@ struct TimelinePanel: View {
                 m.add("Delete Popup") { model.removePopup(pp.id) }
                 m.addSeparator()
             }
+        case .images:
+            if let h = imageHit(at: p, L), let o = model.image(h.id) {
+                model.selectImage(o.id)
+                m.add("Edit Picture") { model.selectImage(o.id, show: true) }
+                m.add("Start at Playhead") { model.moveImageToPlayhead(o.id) }
+                m.add("Run to the End of the Clip") { model.extendImageToEnd(o.id) }
+                m.addSeparator()
+                for f in ImageFit.allCases {
+                    m.add(f.label, checked: o.mode == f) { model.updateImage(o.id) { $0.fit = f == .fill ? nil : f } }
+                }
+                m.addSeparator()
+                m.add("Replace Picture…") { model.replaceImageAsking(o.id) }
+                m.add("Duplicate") { model.duplicateImage(o.id) }
+                m.add("Delete Picture") { model.removeImage(o.id) }
+                m.addSeparator()
+            }
         case .clips:
             if let c = clip(at: p, L) {
                 m.add("Open “\(c.title)”") { model.select(clip: c.id) }
@@ -516,7 +588,15 @@ struct TimelinePanel: View {
                 m.addSeparator()
             }
         case .video:
-            if model.selectedClip != nil, let pc = model.tlPieces.last(where: { $0.outStart <= t + 1e-4 }) {
+            if model.selectedClip != nil, let pc = model.tlPieces.last(where: { $0.outStart <= t + 1e-4 }), CameraStack.isCode(pc.angle) {
+                m.add("Frame the \(model.project.cameraLongName(pc.angle)) Stacked Look…") {
+                    engine.seek(min(max(t, pc.outStart + 0.001), pc.outStart + pc.duration - 0.001))
+                    model.showFraming = true
+                }
+                m.add("Stacked Looks…") { model.showStacks = true }
+                m.addSeparator()
+            }
+            if model.selectedClip != nil, let pc = model.tlPieces.last(where: { $0.outStart <= t + 1e-4 }), !CameraStack.isCode(pc.angle) {
                 let cam = p0name(pc.angle)
                 m.add("Frame This \(cam) Shot on Its Own…") {
                     engine.seek(min(max(t, pc.outStart + 0.001), pc.outStart + pc.duration - 0.001))
@@ -576,6 +656,9 @@ struct TimelinePanel: View {
                 for i in model.project.videoIndices {
                     m.add("Camera \(p0name(i)) for the Selection") { model.cutTo(angle: i) }
                 }
+                for code in model.project.stackCodes {
+                    m.add("Stacked \(model.project.cameraLongName(code)) for the Selection") { model.cutTo(angle: code) }
+                }
                 m.add("Automatic Camera for the Selection") { model.cutTo(angle: nil) }
                 m.addSeparator()
             }
@@ -587,6 +670,7 @@ struct TimelinePanel: View {
         if model.selectedClip != nil {
             m.add("Use Frame at Playhead as Thumbnail (T)") { model.useFrameAsThumbnail() }
             m.addSeparator()
+            m.add("Add Picture at Playhead…") { model.chooseImageToAdd() }
             m.add("Add Follow Popup (Circle) at Playhead") { model.addPopup(.circle) }
             m.add("Add Subscribe Bar (YouTube) at Playhead") { model.addPopup(.bar) }
         }
@@ -595,7 +679,7 @@ struct TimelinePanel: View {
         return m
     }
 
-    func p0name(_ i: Int) -> String { i < model.project.angles.count ? model.project.angles[i].shortName : "?" }
+    func p0name(_ i: Int) -> String { model.project.cameraName(i) }
 
     // MARK: filmstrip
 
@@ -610,6 +694,12 @@ struct TimelinePanel: View {
         var out: [Tile] = []
         for pc in pieces {
             let a = max(L.start, pc.outStart), b = min(L.start + L.vd, pc.outStart + pc.duration)
+            if let st = model.project.stack(code: pc.angle), b > a {
+                // a stacked look: the top camera's pictures above the bottom camera's, each half the height
+                out += stackTiles(L, pc: pc, stack: st, a: a, b: b, clip: clip, segs: segs, h: h)
+                if out.count > 400 { break }
+                continue
+            }
             guard b > a, pc.angle < model.project.angles.count else { continue }
             let src = pc.angle < model.sources.count ? model.sources[pc.angle] : nil
             let aspect = src.map { $0.naturalSize.width / max(1, $0.naturalSize.height) } ?? 16 / 9
@@ -634,6 +724,35 @@ struct TimelinePanel: View {
                 out.append(Tile(rect: CGRect(x: tx, y: L.videoY + 5, width: tileW, height: h), clip: cr, image: img, color: color))
                 k += 1
                 if out.count > 400 { break }
+            }
+        }
+        return out
+    }
+
+    func stackTiles(_ L: TLLayout, pc: EditPiece, stack st: CameraStack, a: Double, b: Double, clip: Clip?, segs: [ClipSegment], h: CGFloat) -> [Tile] {
+        var out: [Tile] = []
+        let hh = (h / 2).rounded(.down)
+        for (row, cam) in [st.top, st.bottom].enumerated() {
+            let src = cam < model.sources.count ? model.sources[cam] : nil
+            let aspect = src.map { $0.naturalSize.width / max(1, $0.naturalSize.height) } ?? 16 / 9
+            let tileW = max(16, hh * aspect)
+            let step = ThumbCache.step(for: Double(tileW) * L.spp)
+            let x0 = L.x(0), xa = L.x(a), xb = L.x(b)
+            let y = L.videoY + 5 + CGFloat(row) * (h - hh)
+            var k = Int(floor((xa - x0) / tileW))
+            let color = angleColors[cam % angleColors.count]
+            while x0 + CGFloat(k) * tileW < xb {
+                let tx = x0 + CGFloat(k) * tileW
+                let tc = min(b - 1e-4, max(a + 1e-4, L.t(tx + tileW / 2)))
+                let master = clip?.masterTime(forOutput: tc) ?? tc
+                let img = thumbs.image(angle: cam, sourceTime: master + model.project.angles[cam].offset, step: step, loaded: src)
+                var cr = CGRect(x: xa, y: y, width: xb - xa, height: hh)
+                if let s = segs.first(where: { tc >= $0.outStart - 1e-6 && tc <= $0.outEnd + 1e-6 }) {
+                    cr = cr.intersection(CGRect(x: L.x(s.outStart) + 1, y: cr.minY, width: L.x(s.outEnd) - L.x(s.outStart) - 2, height: hh))
+                }
+                out.append(Tile(rect: CGRect(x: tx, y: y, width: tileW, height: hh), clip: cr, image: img, color: color))
+                k += 1
+                if out.count > 300 { break }
             }
         }
         return out
@@ -707,7 +826,24 @@ struct TimelinePanel: View {
             let a = max(L.start, pc.outStart), b = min(end, pc.outStart + pc.duration)
             guard b > a else { continue }
             let xa = L.x(a), xb = L.x(b)
-            let col = angleColors[pc.angle % angleColors.count]
+            let cols = cameraColors(p, pc.angle)
+            let col = cols.first ?? angleColors[pc.angle % angleColors.count]
+            if cols.count == 2 {
+                // stacked look: top camera's colour over the bottom camera's
+                ctx.fill(Path(CGRect(x: xa, y: L.videoY + 2, width: max(1, xb - xa), height: 2)), with: .color(cols[0]))
+                ctx.fill(Path(CGRect(x: xa, y: L.videoY + 4, width: max(1, xb - xa), height: 2)), with: .color(cols[1]))
+                if xb - xa > 34 {
+                    let name = p.cameraName(pc.angle)
+                    let lr = CGRect(x: xa + 3, y: L.videoY + 8, width: CGFloat(name.count) * 7 + 20, height: 14)
+                    ctx.fill(Path(roundedRect: lr, cornerRadius: 3), with: .color(.black.opacity(0.55)))
+                    ctx.draw(Text(Image(systemName: "rectangle.split.1x2")).font(.system(size: 9, weight: .bold)).foregroundColor(cols[0]),
+                             at: CGPoint(x: lr.minX + 4, y: lr.midY), anchor: .leading)
+                    ctx.draw(Text(name).font(.system(size: 9.5, weight: .bold)).foregroundColor(.white),
+                             at: CGPoint(x: lr.minX + 16, y: lr.midY), anchor: .leading)
+                }
+                if pc.outStart > L.start { ctx.fill(Path(CGRect(x: L.x(pc.outStart) - 0.5, y: L.videoY + 2, width: 1, height: L.videoH - 4)), with: .color(col.opacity(0.9))) }
+                continue
+            }
             ctx.fill(Path(CGRect(x: xa, y: L.videoY + 2, width: max(1, xb - xa), height: 4)), with: .color(col))
             if pc.outStart > L.start { ctx.fill(Path(CGRect(x: L.x(pc.outStart) - 0.5, y: L.videoY + 2, width: 1, height: L.videoH - 4)), with: .color(col.opacity(0.9))) }
             if xb - xa > 26, pc.angle < p.angles.count {
@@ -808,7 +944,8 @@ struct TimelinePanel: View {
             br.addLine(to: CGPoint(x: bx, y: y0 + h - 1)); br.addLine(to: CGPoint(x: bx + 6 * dir, y: y0 + h - 1))
             ctx.stroke(br, with: .color(.yellow), lineWidth: 3)
             // the frame at the new edge
-            let ang = Schedule.angle(at: d.current, clip: d.original, auto: model.auto, project: p)
+            let ang0 = Schedule.angle(at: d.current, clip: d.original, auto: model.auto, project: p)
+            let ang = p.cameras(of: ang0).first ?? ang0
             let src = ang < model.sources.count ? model.sources[ang] : nil
             let ph = h - 10, pw = ph * 16 / 9
             let px = d.edge.side == .start ? bx + 8 : bx - 8 - pw
@@ -824,6 +961,7 @@ struct TimelinePanel: View {
         }
 
         if L.popupsLane { drawPopups(ctx, L) }
+        if L.imagesLane { drawImages(ctx, L) }
         if L.capsMode { drawCaptions(ctx, L) } else {
         // words
         let ws = model.tlWords()
@@ -986,6 +1124,41 @@ extension TimelinePanel {
                 tctx.draw(label.font(.system(size: 10, weight: .semibold)).foregroundColor(.white),
                           at: CGPoint(x: r.minX + 5, y: r.midY), anchor: .leading)
             }
+        }
+    }
+
+    /// The pictures lane: one block per picture laid over the clip, with a small copy of it at the start.
+    func drawImages(_ ctx: GraphicsContext, _ L: TLLayout) {
+        let end = L.start + L.vd
+        let col = Brand.green
+        ctx.fill(Path(CGRect(x: 0, y: L.imagesY, width: L.width, height: TLLayout.imagesH)), with: .color(col.opacity(0.06)))
+        for o in model.clipImages {
+            let sp = model.imageSpan(o)
+            guard sp.end > L.start && sp.start < end else { continue }
+            let xa = L.x(sp.start), xb = L.x(sp.end)
+            let r = CGRect(x: xa + 0.5, y: L.imagesY + 1, width: max(3, xb - xa - 1), height: TLLayout.imagesH - 2)
+            let sel = o.id == model.selectedImage
+            ctx.fill(Path(roundedRect: r, cornerRadius: 4), with: .color(col.opacity(sel ? 0.8 : 0.5)))
+            ctx.stroke(Path(roundedRect: r, cornerRadius: 4), with: .color(col), lineWidth: 1)
+            // fades: a light wedge at each end
+            let f = CGFloat(min(o.fadeTime, (sp.end - sp.start) / 2) / L.vd) * L.width
+            if f > 2 {
+                var a = Path(); a.move(to: CGPoint(x: r.minX, y: r.maxY)); a.addLine(to: CGPoint(x: r.minX + f, y: r.minY)); a.addLine(to: CGPoint(x: r.minX, y: r.minY)); a.closeSubpath()
+                var b = Path(); b.move(to: CGPoint(x: r.maxX, y: r.maxY)); b.addLine(to: CGPoint(x: r.maxX - f, y: r.minY)); b.addLine(to: CGPoint(x: r.maxX, y: r.minY)); b.closeSubpath()
+                ctx.fill(a, with: .color(.black.opacity(0.25))); ctx.fill(b, with: .color(.black.opacity(0.25)))
+            }
+            var tctx = ctx; tctx.clip(to: Path(roundedRect: r.insetBy(dx: 1, dy: 1), cornerRadius: 3))
+            var tx = r.minX + 5
+            if r.width > 30, let th = ImageOverlays.thumb(o.path) {
+                let h = r.height - 4, w = min(h * CGFloat(th.width) / CGFloat(max(1, th.height)), h * 2)
+                tctx.draw(Image(decorative: th, scale: 1), in: CGRect(x: max(r.minX, L.x(max(sp.start, L.start))) + 3, y: r.minY + 2, width: w, height: h))
+                tx = max(r.minX, L.x(max(sp.start, L.start))) + w + 7
+            }
+            if r.maxX - tx > 20 {
+                let label = Text(Image(systemName: o.mode.icon)) + Text(" " + o.label)
+                tctx.draw(label.font(.system(size: 10, weight: .semibold)).foregroundColor(.white), at: CGPoint(x: tx, y: r.midY), anchor: .leading)
+            }
+            if sel { ctx.stroke(Path(roundedRect: r.insetBy(dx: -0.5, dy: -0.5), cornerRadius: 4), with: .color(.yellow), lineWidth: 2) }
         }
     }
 

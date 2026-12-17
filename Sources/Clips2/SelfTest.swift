@@ -177,6 +177,90 @@ enum SelfTest {
                 let lim = m.framingLimits(angle: 0, format: .vertical, zoom: 0.6)
                 log(String(format: "framing limits 9:16 zoom 0.6: x %.3f-%.3f y %.3f-%.3f", lim.x.lowerBound, lim.x.upperBound, lim.y.lowerBound, lim.y.upperBound))
             }
+            // stacked look: two cameras at once, one above the other
+            do {
+                var problems: [String] = []
+                func lums(_ img: CGImage) -> (w: Int, h: Int, px: [UInt8]) {
+                    let w = img.width, h = img.height
+                    var px = [UInt8](repeating: 0, count: w * h * 4)
+                    let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+                    return (w, h, px)
+                }
+                func lum(_ f: (w: Int, h: Int, px: [UInt8]), _ x: Int, _ y: Int) -> Double {
+                    let k = (y * f.w + x) * 4; return Double(Int(f.px[k]) + Int(f.px[k + 1]) + Int(f.px[k + 2])) / 3
+                }
+                /// mean |difference| between two same-size regions (rows y0..<y0+n of a, rows y1..<y1+n of b)
+                func diff(_ a: (w: Int, h: Int, px: [UInt8]), _ y0: Int, _ b: (w: Int, h: Int, px: [UInt8]), _ y1: Int, _ n: Int) -> Double {
+                    var s = 0.0, k = 0
+                    for y in stride(from: 4, to: n - 4, by: 7) { for x in stride(from: 4, to: a.w - 4, by: 7) { s += abs(lum(a, x, y0 + y) - lum(b, x, y1 + y)); k += 1 } }
+                    return s / Double(max(1, k))
+                }
+                guard let code = m.addStack(), let sid = m.project.stack(code: code)?.id else { throw ClipsError("no stacked look made") }
+                if Control.angleName(code, m.project) != "A/B" { problems.append("name \(Control.angleName(code, m.project))") }
+                if (try? Control.cameraIndex(m.project, "A/B")) != code || (try? Control.cameraIndex(m.project, "stack 1")) != code { problems.append("MCP names") }
+                var st = c; st.format = .vertical; st.captions = true
+                st.switches = [AngleSwitch(time: st.start + 1, angle: code)]
+                let pcs = Schedule.pieces(project: m.project, clip: st, auto: m.auto)
+                let sb = try CompositionBuilder.build(project: m.project, clip: st, auto: m.auto, loaded: m.sources, format: .vertical)
+                let nPanels = sb.videoComposition.instructions.compactMap { ($0 as? FramedInstruction)?.panels.count }.max() ?? 0
+                if nPanels != 2 { problems.append("panels \(nPanels)") }
+                if sb.videoComposition.customVideoCompositorClass == nil { problems.append("built-in compositor") }
+                guard let spc = pcs.first(where: { CameraStack.isCode($0.angle) }) else { throw ClipsError("no stacked shot: \(pcs.map { $0.angle })") }
+                let tOut = spc.outStart + spc.duration / 2
+                log(String(format: "stack shots: %@ (frame at %.2f)", pcs.map { String(format: "%d %.2f+%.2f", $0.angle, $0.outStart, $0.duration) }.joined(separator: ", "), tOut))
+                let i1 = try await Exporter.frame(project: m.project, clip: st, auto: m.auto, loaded: m.sources, at: tOut, captions: false, maxSide: 1920)
+                try Stills.write(i1, to: outDir.appendingPathComponent("stack-ab.png"), format: .png)
+                let f1 = lums(i1)
+                let half = f1.h / 2
+                let topVsBottom = diff(f1, 0, f1, half, half)
+                // swapped (B over A): with the seam halfway both parts are the same size, so the new top is the old bottom
+                m.swapStack(sid)
+                let i2 = try await Exporter.frame(project: m.project, clip: st, auto: m.auto, loaded: m.sources, at: tOut, captions: false, maxSide: 1920)
+                try Stills.write(i2, to: outDir.appendingPathComponent("stack-ba.png"), format: .png)
+                let f2 = lums(i2)
+                let swapTop = diff(f2, 0, f1, half, half), swapBottom = diff(f2, half, f1, 0, half)
+                if !(swapTop < 4 && swapBottom < 4 && topVsBottom > swapTop + 4) { problems.append("swap") }
+                if Control.angleName(code, m.project) != "B/A" { problems.append("swapped name") }
+                m.swapStack(sid)
+                // a thick white line on the seam
+                m.changeStack(sid) { $0.line = 0.012; $0.lineColor = .white }
+                let i3 = try await Exporter.frame(project: m.project, clip: st, auto: m.auto, loaded: m.sources, at: tOut, captions: false, maxSide: 1920)
+                let f3 = lums(i3)
+                let seamLum = lum(f3, f3.w / 2, f3.h / 2)
+                if seamLum < 230 { problems.append(String(format: "line %.0f", seamLum)) }
+                // framing one part moves only that part
+                var fr = st; fr.changeStackFraming(sid) { $0.top = Framing(x: 0.5, y: 0.5, zoom: 1.6) }
+                let i4 = try await Exporter.frame(project: m.project, clip: fr, auto: m.auto, loaded: m.sources, at: tOut, captions: false, maxSide: 1920)
+                try Stills.write(i4, to: outDir.appendingPathComponent("stack-topzoom.png"), format: .png)
+                let f4 = lums(i4)
+                let zTop = diff(f4, 0, f3, 0, half - 40), zBottom = diff(f4, half + 40, f3, half + 40, half - 40)
+                if !(zTop > 4 && zBottom < 2) { problems.append(String(format: "part framing %.1f/%.1f", zTop, zBottom)) }
+                // captions sit on the seam while the look shows
+                let tr = Captions.track(for: st, project: m.project, renderSize: ClipFormat.vertical.renderSize)
+                let onSeam = tr.pages.filter { pg in pcs.contains { CameraStack.isCode($0.angle) && pg.start >= $0.outStart - 0.01 && pg.end <= $0.outStart + $0.duration + 0.01 } }
+                if onSeam.isEmpty || onSeam.contains(where: { abs(($0.positionY ?? -1) - 0.5) > 0.001 }) { problems.append("captions \(onSeam.map { $0.positionY ?? -1 })") }
+                // export with the custom compositor and two camera tracks
+                let t3 = Date()
+                var ex = st; ex.ranges = [TimeRange(start: st.start, end: min(st.end, st.start + 4))]
+                try await Exporter.export(project: m.project, clip: ex, auto: m.auto, loaded: m.loaded,
+                                          to: outDir.appendingPathComponent("selftest-stack.mp4")) { _ in }
+                let exported = Date().timeIntervalSince(t3)
+                // saved and loaded again
+                m.saveNow()
+                let re = try Store.load(m.folder)
+                if re.stacks?.count != 1 || re.stacks?.first?.lineThickness != 0.012 { problems.append("reload") }
+                // removing it sends clips that used it back to automatic
+                let k = m.project.clips.indices.first!
+                m.edit(rebuild: false) { $0.clips[k].switches = [AngleSwitch(time: $0.clips[k].start + 0.5, angle: code)] }
+                m.removeStack(sid)
+                if !m.project.clips[k].switches.isEmpty || m.project.stacks != nil { problems.append("remove") }
+                m.edit(rebuild: false) { $0.clips[k].switches = [] }
+                log(String(format: "stack: %d shots, %d panels, top/bottom differ %.1f, swapped %.1f/%.1f, seam line %.0f, part zoom %.1f/%.1f, %d captions on the seam, export %.1fs — ",
+                           pcs.count, nPanels, topVsBottom, swapTop, swapBottom, seamLum, zTop, zBottom, onSeam.count, exported)
+                    + (problems.isEmpty ? "ok" : "FAILED " + problems.joined(separator: "; ")))
+            } catch { log("stack test FAILED: \(error)") }
             try await Exporter.exportAudio(project: m.project, clip: c, auto: m.auto, loaded: m.loaded,
                                            to: outDir.appendingPathComponent("selftest-audio.m4a"), wav: false) { _ in }
             try await Exporter.exportAudio(project: m.project, clip: c, auto: m.auto, loaded: m.loaded,
@@ -774,6 +858,112 @@ enum SelfTest {
                            made.joined(separator: ","), x0, x1, sa.start, moved, undone, pa.length, shorter, ok ? "ok" : "FAILED", burned,
                            reC?.popups?.count ?? -1, re.brandID == br.id ? "kept" : "LOST"))
             } catch { log("popups test failed: \(error)") }
+            // pictures laid over a clip
+            do {
+                var problems: [String] = []
+                let idir = outDir.appendingPathComponent("images", isDirectory: true)
+                try? FileManager.default.createDirectory(at: idir, withIntermediateDirectories: true)
+                let cid = m.project.clips[0].id
+                m.select(clip: cid)
+                m.updateClip(rebuild: false) { $0.popups = nil }        // popups would cover the spots we look at
+                let keepStyle = m.project.captionStyle
+                m.edit(rebuild: false) { $0.captionStyle.positionY = 0.97 }
+                m.rebuild()
+                // a test picture: blue with a yellow disc in the middle
+                let picURL = idir.appendingPathComponent("test picture.png")
+                if let ctx = CGContext(data: nil, width: 1600, height: 900, bitsPerComponent: 8, bytesPerRow: 0, space: Stills.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    ctx.setFillColor(CGColor(srgbRed: 0.1, green: 0.2, blue: 0.9, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 1600, height: 900))
+                    ctx.setFillColor(CGColor(srgbRed: 0.95, green: 0.85, blue: 0.1, alpha: 1)); ctx.fillEllipse(in: CGRect(x: 500, y: 150, width: 600, height: 600))
+                    if let im = ctx.makeImage() { try Stills.write(im, to: picURL, format: .png) }
+                }
+                let len = m.selectedClip!.outputDuration
+                let L = len * 0.25
+                let ta = len * 0.05, tb = len * 0.38, tc = len * 0.7
+                guard let a = m.addImages([picURL], at: ta, length: L).first,
+                      let b = m.addImages([picURL], at: tb, length: L, fit: .placed).first,
+                      let c = m.addImages([picURL], at: tc, length: L, fit: .fit).first else { throw ClipsError("pictures not added") }
+                m.placeImage(b, at: .bottomRight)
+                m.updateImage(b) { $0.size = 0.3; $0.rounded = true }
+                let c1 = m.project.clips.first { $0.id == cid }!
+                let R = c1.format.renderSize
+                let ov = Overlay.layer(clip: c1, project: m.project, renderSize: R, total: c1.outputDuration, captions: true)
+                if ov.sublayers?.first?.name != "images" || ov.sublayers?.first?.sublayers?.count != 3 { problems.append("layer order/count") }
+                let copied = (c1.images ?? []).allSatisfy { $0.path.hasPrefix(m.folder.path) && FileManager.default.fileExists(atPath: $0.path) }
+                if !copied { problems.append("copy into project") }
+                let ks = ImageOverlays.opacityKeys(T0: 1, T1: 3, fade: 0.25, opacity: 0.8, total: 5)
+                let kc = ImageOverlays.opacityKeys(T0: 0, T1: 5, fade: 0, opacity: 1, total: 5)
+                if ks.1 != [0, 0, 0.8, 0.8, 0, 0] || kc.1 != [1, 1] { problems.append("opacity keys \(ks) \(kc)") }
+                func px(_ img: CGImage, _ x: Int, _ y: Int) -> (Int, Int, Int) {
+                    var p = [UInt8](repeating: 0, count: 4)
+                    let ctx = CGContext(data: &p, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: Stills.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    ctx.draw(img, in: CGRect(x: -x, y: -(img.height - 1 - y), width: img.width, height: img.height))
+                    return (Int(p[0]), Int(p[1]), Int(p[2]))
+                }
+                func yellow(_ c: (Int, Int, Int)) -> Bool { c.0 > 170 && c.1 > 150 && c.2 < 100 }
+                func blue(_ c: (Int, Int, Int)) -> Bool { c.2 > 120 && c.2 > c.0 + 50 }
+                var notes: [String] = []
+                for (name, id, t) in [("fill", a, ta + L / 2), ("placed", b, tb + L / 2), ("fit", c, tc + L / 2)] {
+                    let img = try await Exporter.frame(project: m.project, clip: m.project.clips.first { $0.id == cid }!, auto: m.auto, loaded: m.sources, at: t, captions: true, maxSide: 1920)
+                    try Stills.write(img, to: idir.appendingPathComponent("image-\(name).png"), format: .png)
+                    let k = CGFloat(img.width) / R.width
+                    func at(_ x: CGFloat, _ y: CGFloat) -> (Int, Int, Int) { px(img, Int(x * k), Int(y * k)) }
+                    let o = m.image(id)!
+                    switch name {
+                    case "fill":
+                        let mid = at(R.width / 2, R.height / 2), corner = at(30, 30)
+                        if !yellow(mid) || !blue(corner) { problems.append("fill \(mid) \(corner)") }
+                        notes.append("fill mid \(mid) corner \(corner)")
+                    case "placed":
+                        let box = ImageOverlays.frame(o, renderSize: R).box
+                        let mid = at(box.midX, box.midY), edge = at(box.minX + 6, box.minY + box.height / 2)
+                        if !yellow(mid) || !blue(edge) { problems.append("placed \(mid) \(edge)") }
+                        notes.append("placed box \(Int(box.width))x\(Int(box.height))@\(Int(box.midX)),\(Int(box.midY)) mid \(mid)")
+                    default:
+                        let mid = at(R.width / 2, R.height / 2), top = at(R.width / 2, 80)
+                        if !yellow(mid) || !(top.2 > top.0) { problems.append("fit \(mid) \(top)") }
+                        notes.append("fit mid \(mid) top \(top)")
+                    }
+                }
+                // viewer move and timeline move, one undo step each
+                let x0 = m.image(b)!.x
+                m.moveImage(b, dx: -200, dy: 0)
+                let x1 = m.image(b)!.x
+                m.undo()
+                if abs(m.image(b)!.x - x0) > 0.0001 || abs(x1 - x0) < 0.05 { problems.append("viewer move \(x0)→\(x1)") }
+                let s0 = m.imageSpan(m.image(a)!).start
+                m.beginImageDrag(a, mode: .move, atOutput: s0 + 0.1)
+                m.updateImageDrag(toOutput: s0 + 0.3, spp: 0.0001)
+                m.endImageDrag()
+                let s1 = m.imageSpan(m.image(a)!).start
+                m.undo()
+                let s2 = m.imageSpan(m.image(a)!).start
+                if abs(s1 - s0 - 0.2) > 0.02 || abs(s2 - s0) > 0.001 { problems.append(String(format: "timeline move %.2f→%.2f undo %.2f", s0, s1, s2)) }
+                // a real export, then a frame read back from it
+                let mp4 = idir.appendingPathComponent("images.mp4")
+                let ok = await m.export(cid, to: mp4, alsoSRT: false, thumbnail: false, quiet: true)
+                var burned = "no"
+                if ok {
+                    let gen = AVAssetImageGenerator(asset: AVURLAsset(url: mp4))
+                    gen.requestedTimeToleranceBefore = .zero; gen.requestedTimeToleranceAfter = .zero
+                    if let im = try? await gen.image(at: CMTime(seconds: tc + L / 2, preferredTimescale: 600)).image {
+                        try Stills.write(im, to: idir.appendingPathComponent("export-fit.png"), format: .png)
+                        let k = CGFloat(im.width) / R.width
+                        let mid = px(im, Int(R.width / 2 * k), Int(R.height / 2 * k))
+                        burned = yellow(mid) ? "yes" : "NO \(mid)"
+                        if !yellow(mid) { problems.append("export \(mid)") }
+                    }
+                } else { problems.append("export failed") }
+                m.saveNow()
+                let re = try Store.load(m.folder)
+                let n = re.clips.first { $0.id == cid }?.images?.count ?? -1
+                if n != 3 { problems.append("reload \(n)") }
+                m.removeImage(c)
+                if m.selectedClip?.images?.count != 2 { problems.append("remove") }
+                m.updateClip(rebuild: false) { $0.images = nil }
+                m.edit(rebuild: false) { $0.captionStyle = keepStyle }
+                log("images: " + notes.joined(separator: "; ") + String(format: "; viewer move %.3f→%.3f; timeline %.2f→%.2f; export %@; reload %d — ", x0, x1, s0, s1, burned, n)
+                    + (problems.isEmpty ? "ok" : "FAILED " + problems.joined(separator: "; ")))
+            } catch { log("images test FAILED: \(error)") }
             if let id = testBrand { BrandLibrary.shared.remove(id); log("test brand removed: \(BrandStore.brand(id) == nil)") }
             Store.delete(folder)
             log("SELFTEST OK")

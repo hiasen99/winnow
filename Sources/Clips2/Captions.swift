@@ -131,9 +131,12 @@ enum Captions {
     /// Cameras with their own caption height: each caption takes the height of the camera that's on screen
     /// for most of the time it's shown.
     static func placedByCamera(_ track: CaptionTrack, clip: Clip, project: Project) -> CaptionTrack {
-        guard clip.framing.contains(where: { $0.captionY != nil }) else { return track }
+        let byCamera = clip.framing.contains(where: { $0.captionY != nil })
+        guard byCamera || !project.stackList.isEmpty else { return track }
         let pieces = Schedule.pieces(project: project, clip: clip, auto: Schedule.auto(project: project))
         guard !pieces.isEmpty else { return track }
+        // stacked looks put their captions on the seam (or where the clip moved them)
+        guard byCamera || pieces.contains(where: { CameraStack.isCode($0.angle) }) else { return track }
         var t = track
         for k in t.pages.indices {
             let pg = t.pages[k]
@@ -146,7 +149,8 @@ enum Captions {
             for (a, o) in overlapBy.sorted(by: { $0.key < $1.key }) where best == nil || o > best!.overlap { best = (a, o) }
             // a caption that shows for no time at all: the camera at its start
             let angle = best?.angle ?? pieces.last(where: { $0.outStart <= pg.start + 1e-4 })?.angle ?? pieces[0].angle
-            t.pages[k].positionY = clip.framing(for: angle).captionY
+            if let s = project.stack(code: angle) { t.pages[k].positionY = clip.stackCaptionY(s) }
+            else { t.pages[k].positionY = CameraStack.isCode(angle) ? nil : clip.framing(for: angle).captionY }
         }
         return t
     }

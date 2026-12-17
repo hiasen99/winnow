@@ -34,6 +34,7 @@ final class ProjectModel: ObservableObject {
             if tlSel != nil && selection != nil { selection = nil }
             if tlSel != nil && selectedCaption != nil { selectedCaption = nil }
             if tlSel != nil && selectedPopup != nil { selectedPopup = nil }
+            if tlSel != nil && selectedImage != nil { selectedImage = nil }
             if tlSegmentSelected { tlSegmentSelected = false }
         }
     }
@@ -59,13 +60,20 @@ final class ProjectModel: ObservableObject {
     var tlWordsCache: (key: String, words: [TLWord])? = nil
     @Published var currentWord: Int? = nil
     @Published var fullViewAngle: Int? = nil              // full recording: nil = auto
+    /// Dragging the picture over a stacked look: true = the top camera moves, false = the bottom one.
+    var stackDragTop = true
+    /// The stacked looks pop-over (next to the camera buttons).
+    @Published var showStacks = false
     @Published var fullMix: AudioMix
     @Published var exporting: [UUID: Double] = [:]
     @Published var showGuides = true
     @Published var showSpeakers = false
     /// The caption picked on the timeline or in the captions panel.
     @Published var selectedCaption: UUID? = nil {
-        didSet { if selectedCaption != nil && selectedPopup != nil { selectedPopup = nil } }
+        didSet {
+            if selectedCaption != nil && selectedPopup != nil { selectedPopup = nil }
+            if selectedCaption != nil && selectedImage != nil { selectedImage = nil }
+        }
     }
     /// Set to start typing in a caption's row in the captions panel.
     @Published var editingCaption: UUID? = nil
@@ -91,6 +99,12 @@ final class ProjectModel: ObservableObject {
     @Published var selectedPopup: UUID? = nil
     /// A popup being moved / re-timed on the timeline.
     @Published var popupDrag: PopupDrag? = nil
+    /// The picture laid over the clip that's picked on the timeline or in the viewer (its settings show on the right).
+    @Published var selectedImage: UUID? = nil
+    /// A picture being moved / re-timed on the timeline.
+    @Published var imageDrag: ImageDrag? = nil
+    /// A pinch in the viewer is resizing the picked picture.
+    var imagePinching = false
     /// The brand library window.
     @Published var showBrands = false
     @Published var showTighten = false
@@ -908,6 +922,7 @@ final class ProjectModel: ObservableObject {
         editingWords = nil
         selectedCaption = nil; editingCaption = nil; captionDrag = nil
         selectedPopup = nil; popupDrag = nil; blockMove = nil
+        selectedImage = nil; imageDrag = nil
         tlZoom = 1; tlStart = 0; tlSel = nil
         if let c = selectedClip {
             rebuild(at: (m >= c.start && m <= c.end) ? (c.outputTime(forMaster: m) ?? 0) : 0, play: false)
@@ -1155,7 +1170,7 @@ final class ProjectModel: ObservableObject {
         }
         if let ranges = choiceRanges() {
             updateClip { c in for (a, b) in ranges { c.setCamera(angle, from: a, to: b) } }
-            let name = angle.map { project.angles[$0].shortName } ?? "automatic"
+            let name = angle.map { project.cameraName($0) } ?? "automatic"
             notice = "Camera \(name) for the selected \(fmtSpan(ranges.reduce(0) { $0 + $1.1 - $1.0 }))."
             return
         }

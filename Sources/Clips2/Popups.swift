@@ -60,6 +60,7 @@ enum PopupSpot: String, CaseIterable, Identifiable {
         ["Top left", "Top", "Top right", "Left", "Middle", "Right", "Bottom left", "Bottom", "Bottom right"][PopupSpot.allCases.firstIndex(of: self)!]
     }
     static func parse(_ s: String) -> PopupSpot? {
+        if let exact = PopupSpot(rawValue: s) ?? PopupSpot.allCases.first(where: { $0.rawValue.lowercased() == s.lowercased() }) { return exact }   // "topRight"
         let k = s.lowercased().replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "centre", with: "middle").replacingOccurrences(of: "center", with: "middle")
             .split(separator: " ").joined(separator: " ")
@@ -626,12 +627,13 @@ enum Popups {
     }
 }
 
-/// Everything drawn over the picture: the captions (when wanted) and the follow popups.
+/// Everything drawn over the picture: pictures laid over it, then the captions (when wanted) and the follow popups on top.
 /// Top-left coordinates: wrap it with `Captions.container`.
 enum Overlay {
     static func layer(clip: Clip, project: Project, renderSize: CGSize, total: Double, captions: Bool, track: CaptionTrack? = nil) -> CALayer {
         let root = CALayer()
         root.frame = CGRect(origin: .zero, size: renderSize)
+        root.addSublayer(ImageOverlays.layer(clip: clip, renderSize: renderSize, total: total))
         if captions {
             let tr = track ?? Captions.track(for: clip, project: project, renderSize: renderSize)
             let c = Captions.makeLayer(tr, style: project.captionStyle, renderSize: renderSize, total: total)
@@ -642,5 +644,5 @@ enum Overlay {
         return root
     }
     /// Anything to draw at all?
-    static func needed(clip: Clip, captions: Bool) -> Bool { captions || !(clip.popups ?? []).isEmpty }
+    static func needed(clip: Clip, captions: Bool) -> Bool { captions || !(clip.popups ?? []).isEmpty || !(clip.images ?? []).isEmpty }
 }

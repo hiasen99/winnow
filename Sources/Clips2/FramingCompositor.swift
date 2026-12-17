@@ -2,6 +2,22 @@ import Foundation
 import AVFoundation
 import CoreImage
 
+/// One camera drawn inside a part of the frame (a stacked look).
+struct FramePanel {
+    let trackID: CMPersistentTrackID
+    /// source pixels (as stored, y down) → render pixels (y down), already moved into its part
+    let transform: CGAffineTransform
+    /// the picture filling its part, for a blurred copy behind (zoomed out); nil = black behind
+    let background: CGAffineTransform?
+    /// the part of the frame, render pixels, y down
+    let rect: CGRect
+}
+/// A flat colour over part of the frame (the line between a stacked look's two cameras).
+struct FrameFill {
+    let rect: CGRect
+    let color: CGColor
+}
+
 /// One shot for `FramingCompositor`: which camera track to draw, where, and whether a blurred copy
 /// of the same picture fills the frame behind it (when the shot is zoomed out below 1×).
 final class FramedInstruction: NSObject, AVVideoCompositionInstructionProtocol {
@@ -9,7 +25,8 @@ final class FramedInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let enablePostProcessing = true        // lets the captions (Core Animation) draw on top in exports
     let containsTweening = true
     var requiredSourceTrackIDs: [NSValue]? {
-        let ids = [trackID, overlayTrackID].filter { $0 != kCMPersistentTrackID_Invalid }
+        var ids: [CMPersistentTrackID] = []
+        for id in [trackID] + panels.map({ $0.trackID }) + [overlayTrackID] where id != kCMPersistentTrackID_Invalid && !ids.contains(id) { ids.append(id) }
         return ids.map { NSNumber(value: $0) }
     }
     /// the captions/popups track drawn on top (set by `Exporter.addOverlay`)
@@ -25,9 +42,15 @@ final class FramedInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let renderSize: CGSize
     /// A followed shot: the transform changes over time (composition seconds → transform), in between it's blended.
     let motion: [(t: Double, tf: CGAffineTransform)]
+    /// A stacked look: several cameras, each in its own part of the frame (trackID is then invalid).
+    let panels: [FramePanel]
+    let fills: [FrameFill]
 
     init(timeRange: CMTimeRange, trackID: CMPersistentTrackID, transform: CGAffineTransform,
-         background: CGAffineTransform?, renderSize: CGSize, motion: [(t: Double, tf: CGAffineTransform)] = []) {
+         background: CGAffineTransform?, renderSize: CGSize, motion: [(t: Double, tf: CGAffineTransform)] = [],
+         panels: [FramePanel] = [], fills: [FrameFill] = []) {
+        self.panels = panels
+        self.fills = fills
         self.timeRange = timeRange
         self.trackID = trackID
         self.transform = transform
@@ -128,6 +151,44 @@ final class FramingCompositor: NSObject, AVVideoCompositing {
             let front = picture.transformed(by: ciTransform(tf.concatenating(k), raw: raw, renderHeight: size.height))
             image = front.composited(over: image).cropped(to: bounds)
             CVBufferPropagateAttachments(src, out)
+        }
+        // a stacked look: each camera inside its part of the frame
+        if let ins = request.videoCompositionInstruction as? FramedInstruction, !ins.panels.isEmpty || !ins.fills.isEmpty {
+            let kx = size.width / max(1, ins.renderSize.width), ky = size.height / max(1, ins.renderSize.height)
+            let k = CGAffineTransform(scaleX: kx, y: ky)
+            // render rect (y down) → Core Image rect (y up), on whole pixels so the parts meet without a gap
+            func ciRect(_ r: CGRect) -> CGRect {
+                let x0 = (r.minX * kx).rounded(), x1 = (r.maxX * kx).rounded()
+                let y0 = (r.minY * ky).rounded(), y1 = (r.maxY * ky).rounded()
+                return CGRect(x: x0, y: size.height - y1, width: x1 - x0, height: y1 - y0)
+            }
+            var propagated = false
+            for pnl in ins.panels {
+                guard let src = request.sourceFrame(byTrackID: pnl.trackID) else { continue }
+                let raw = CGSize(width: CVPixelBufferGetWidth(src), height: CVPixelBufferGetHeight(src))
+                let picture = CIImage(cvPixelBuffer: src)
+                let part = ciRect(pnl.rect)
+                if let bg = pnl.background {
+                    let radius = blurFraction * max(part.width, part.height)
+                    let back = picture.transformed(by: ciTransform(bg.concatenating(k), raw: raw, renderHeight: size.height))
+                        .clampedToExtent()
+                        .applyingGaussianBlur(sigma: Double(radius))
+                        .applyingFilter("CIColorMatrix", parameters: [
+                            "inputRVector": CIVector(x: backgroundLevel, y: 0, z: 0, w: 0),
+                            "inputGVector": CIVector(x: 0, y: backgroundLevel, z: 0, w: 0),
+                            "inputBVector": CIVector(x: 0, y: 0, z: backgroundLevel, w: 0),
+                        ])
+                        .cropped(to: part)
+                    image = back.composited(over: image)
+                }
+                let front = picture.transformed(by: ciTransform(pnl.transform.concatenating(k), raw: raw, renderHeight: size.height))
+                    .cropped(to: part)
+                image = front.composited(over: image).cropped(to: bounds)
+                if !propagated { CVBufferPropagateAttachments(src, out); propagated = true }
+            }
+            for f in ins.fills {
+                image = CIImage(color: CIColor(cgColor: f.color)).cropped(to: ciRect(f.rect)).composited(over: image).cropped(to: bounds)
+            }
         }
         // captions and popups (rendered as their own track) on top
         if let ins = request.videoCompositionInstruction as? FramedInstruction, ins.overlayTrackID != kCMPersistentTrackID_Invalid,

@@ -9,7 +9,7 @@ enum Exporter {
         let built = try CompositionBuilder.build(project: p, clip: clip, auto: auto, loaded: loaded, format: clip.format)
         let vc = built.videoComposition.mutableCopy() as! AVMutableVideoComposition
         if Overlay.needed(clip: clip, captions: clip.captions) {
-            // captions (when burned in) and follow popups
+            // captions (when burned in), follow popups and pictures laid over the clip
             let captions = Overlay.layer(clip: clip, project: p, renderSize: built.renderSize, total: built.duration, captions: clip.captions)
             addOverlay(Captions.container(captions, size: built.renderSize), to: vc, composition: built.composition)
         }

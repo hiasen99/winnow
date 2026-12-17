@@ -89,6 +89,13 @@ enum Schedule {
         if let clip {
             if let sw = clip.switches.last(where: { $0.time <= t + 1e-6 }), let forced = sw.angle { a = forced }
         }
+        if CameraStack.isCode(a) {
+            // a stacked look: both cameras need picture here; with only one, show that one
+            guard let s = p.stack(code: a) else { return firstCovering(p, at: t) ?? 0 }
+            let have = s.cameras.filter { p.angles[$0].covers(t) }
+            if have.count == 2 { return a }
+            return have.first ?? firstCovering(p, at: t) ?? 0
+        }
         if a >= p.angles.count || !p.angles[a].isVideo || !p.angles[a].covers(t) { a = firstCovering(p, at: t) ?? 0 }
         return a
     }

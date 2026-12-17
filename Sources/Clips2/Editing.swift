@@ -538,8 +538,11 @@ extension ProjectModel {
 
     /// Half the frame's width / height measured in camera pictures at a zoom (above 0.5 = the picture is smaller than the frame that way).
     func framingHalf(angle i: Int, format: ClipFormat, zoom: Double) -> (x: Double, y: Double) {
+        framingHalf(angle: i, render: format.renderSize, zoom: zoom)
+    }
+    /// The same for any frame size (a part of a stacked look).
+    func framingHalf(angle i: Int, render: CGSize, zoom: Double) -> (x: Double, y: Double) {
         guard i < sources.count, let l = sources[i] else { return (0.5, 0.5) }
-        let render = format.renderSize
         let W = max(1, l.naturalSize.width), H = max(1, l.naturalSize.height)
         let s = max(render.width / W, render.height / H) * CGFloat(max(0.05, zoom))
         return (Double(render.width / (2 * W * s)), Double(render.height / (2 * H * s)))
@@ -548,19 +551,24 @@ extension ProjectModel {
     /// Centre positions the framing can take at a zoom. Zoomed in: the ones that keep the frame filled (no edges).
     /// Zoomed out (picture smaller than the frame): anywhere that keeps the whole picture inside the frame.
     func framingLimits(angle i: Int, format: ClipFormat, zoom: Double) -> (x: ClosedRange<Double>, y: ClosedRange<Double>) {
-        let h = framingHalf(angle: i, format: format, zoom: zoom)
+        framingLimits(angle: i, render: format.renderSize, zoom: zoom)
+    }
+    func framingLimits(angle i: Int, render: CGSize, zoom: Double) -> (x: ClosedRange<Double>, y: ClosedRange<Double>) {
+        let h = framingHalf(angle: i, render: render, zoom: zoom)
         return (min(h.x, 1 - h.x)...max(h.x, 1 - h.x), min(h.y, 1 - h.y)...max(h.y, 1 - h.y))
     }
 
     /// Zoom range for a camera in a clip shape (below 1× = zoomed out, blurred copy behind).
-    func zoomRange(angle i: Int, format: ClipFormat) -> ClosedRange<Double> {
+    func zoomRange(angle i: Int, format: ClipFormat) -> ClosedRange<Double> { zoomRange(angle: i, render: format.renderSize) }
+    func zoomRange(angle i: Int, render: CGSize) -> ClosedRange<Double> {
         guard i < sources.count, let l = sources[i] else { return 0.5...CompositionBuilder.maxZoom }
-        return CompositionBuilder.minZoom(source: l.naturalSize, render: format.renderSize)...CompositionBuilder.maxZoom
+        return CompositionBuilder.minZoom(source: l.naturalSize, render: render)...CompositionBuilder.maxZoom
     }
     /// The zoom where the whole camera picture just fits in the frame.
-    func fitZoom(angle i: Int, format: ClipFormat) -> Double {
+    func fitZoom(angle i: Int, format: ClipFormat) -> Double { fitZoom(angle: i, render: format.renderSize) }
+    func fitZoom(angle i: Int, render: CGSize) -> Double {
         guard i < sources.count, let l = sources[i] else { return 1 }
-        return CompositionBuilder.fitZoom(source: l.naturalSize, render: format.renderSize)
+        return CompositionBuilder.fitZoom(source: l.naturalSize, render: render)
     }
 
     func setFraming(_ i: Int, _ f: Framing) {
@@ -589,7 +597,7 @@ extension ProjectModel {
 
     /// Dragging in the viewer and the framing sliders change this shot only (rather than every shot from its camera):
     /// when the shot already has its own framing, or "This shot" is picked.
-    func framesShot(_ pc: EditPiece) -> Bool { shotHasOwnFraming(pc) || frameScope == .shot }
+    func framesShot(_ pc: EditPiece) -> Bool { !CameraStack.isCode(pc.angle) && (shotHasOwnFraming(pc) || frameScope == .shot) }
 
     /// Gives a shot its own framing (made from the camera's framing the first time). Live: one undo step per gesture.
     func setShotFraming(_ pc: EditPiece, _ f: Framing) {
@@ -615,12 +623,13 @@ extension ProjectModel {
 
     /// Changes the framing of the shot at the playhead, or of its camera, whichever `framesShot` says.
     func setFramingAtPlayhead(_ f: Framing) {
-        guard let pc = shotAtPlayhead else { return }
+        guard let pc = shotAtPlayhead, !CameraStack.isCode(pc.angle) else { return }
         if framesShot(pc) { setShotFraming(pc, f) } else { setFraming(pc.angle, f) }
     }
 
     /// Dragging the picture in the viewer: it follows the mouse. `dx`, `dy` in view points (y up), `k` = view points per render pixel.
     func dragFraming(dx: CGFloat, dy: CGFloat, k: CGFloat) {
+        if let s = stackAtPlayhead { dragStackFraming(s, dx: dx, dy: dy, k: k); return }
         guard let c = selectedClip, let pc = shotAtPlayhead, pc.angle < sources.count, let l = sources[pc.angle] else { return }
         let a = pc.angle
         var f = framing(of: pc)
@@ -634,6 +643,7 @@ extension ProjectModel {
     }
 
     func pinchFraming(_ m: CGFloat) {
+        if let s = stackAtPlayhead { pinchStackFraming(s, m); return }
         guard let pc = shotAtPlayhead, let c = selectedClip else { return }
         var f = framing(of: pc)
         let zr = zoomRange(angle: pc.angle, format: c.format)
@@ -647,6 +657,8 @@ extension ProjectModel {
     /// Can the picture be moved in the viewer right now?
     var canDragFraming: Bool {
         guard let c = selectedClip, let pc = shotAtPlayhead else { return false }
+        if project.stack(code: pc.angle) != nil { return true }
+        guard !CameraStack.isCode(pc.angle) else { return false }
         let lim = framingLimits(angle: pc.angle, format: c.format, zoom: framing(of: pc).zoom)
         return lim.x.upperBound - lim.x.lowerBound > 0.001 || lim.y.upperBound - lim.y.lowerBound > 0.001
     }
@@ -655,7 +667,7 @@ extension ProjectModel {
         guard let c = selectedClip else { return }
         let others = project.clips.filter { $0.id != c.id && $0.format == c.format }.count
         edit(rebuild: false) { p in
-            for k in p.clips.indices where p.clips[k].id != c.id && p.clips[k].format == c.format { p.clips[k].framing = c.framing }
+            for k in p.clips.indices where p.clips[k].id != c.id && p.clips[k].format == c.format { p.clips[k].framing = c.framing; p.clips[k].stackFraming = c.stackFraming }
         }
         notice = "Used this framing on \(others) other \(c.format.label) clip\(others == 1 ? "" : "s")."
     }

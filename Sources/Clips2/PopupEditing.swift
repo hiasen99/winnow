@@ -87,6 +87,7 @@ extension ProjectModel {
     func selectPopup(_ id: UUID?, show: Bool = false) {
         selectedPopup = id
         guard let id else { return }
+        selectedImage = nil
         showThumbnail = false
         selectedCaption = nil
         if show, let p = popup(id) {

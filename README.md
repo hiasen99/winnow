@@ -26,6 +26,15 @@ interviews, sermons, panel conversations. Think of a small Final Cut with Claude
   the picture fills the frame behind it. When the camera drifts, pans or zooms, pick a
   point (a face, or anything that should stay put) and the framing follows it frame by
   frame. Click any slider's value to type an exact number.
+- **Stacked looks.** Show two cameras at once, one above the other: pick which camera
+  goes on top, where the seam sits and whether a line runs along it. Each stacked look is
+  a camera choice like A or B, so you can cut to it anywhere; frame each half per clip,
+  and captions sit on the seam.
+- **Pictures over the clip.** Drop a picture on the window (or *Clip → Add Picture at
+  Playhead…*) to lay it over the video while the sound keeps playing: fill the frame,
+  show the whole picture with a blurred copy behind, or place it anywhere at its own size
+  (picture-in-picture, a logo, a slide). Set its opacity and fades, drag it on its own
+  timeline lane to time it and in the viewer to place it. Captions stay on top.
 - **Captions that are easy to fix.** Captions are blocks on the timeline: drag to move,
   drag edges to re-time, double-click to fix the text. Style presets for the look, with
   any installed font and any weight (or any thickness on a variable font). The box

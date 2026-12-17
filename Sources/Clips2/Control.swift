@@ -130,9 +130,7 @@ enum Control {
         throw ControlError("No clip matches \"\(s)\".")
     }
 
-    static func angleName(_ i: Int, _ p: Project) -> String {
-        p.angles.indices.contains(i) ? p.angles[i].shortName : "?"
-    }
+    static func angleName(_ i: Int, _ p: Project) -> String { p.cameraName(i) }
     static func heard(_ on: [Bool], _ p: Project) -> [String] {
         p.angles.indices.filter { $0 < on.count && on[$0] && p.angles[$0].hasAudio }.map { angleName($0, p) }
     }
@@ -177,6 +175,7 @@ enum Control {
         if !c.note.isEmpty { d["note"] = c.note }
         if let b = c.captionBlocks, !b.isEmpty { d["handEditedCaptions"] = b.count }
         if let ps = c.popups, !ps.isEmpty { d["popups"] = ps.count }
+        if let os = c.images, !os.isEmpty { d["pictures"] = os.count }
         return d
     }
 
@@ -233,6 +232,7 @@ enum Control {
             "autoCamera": ["minShot": r3(p.minShot), "switchLead": r3(p.switchLead)],
             "captionStyle": styleSummary(p.captionStyle),
             "brand": m.projectBrand?.name ?? "none",
+            "stackedLooks": stackList(p),
         ] as [String: Any]
         out["clips"] = p.clips.enumerated().map { clipSummary($1, index: $0) }
         out["state"] = state(m)
@@ -256,6 +256,7 @@ enum Control {
         d["sound"] = heard(c.audio.on, p)
         d["thumbnail"] = thumbInfo(m, c)
         d["popups"] = popupInfo(m, c)
+        d["images"] = imageInfo(m, c)
         d["grabbedFrames"] = grabList(m, c)
         d["soundChanges"] = c.soundChanges.map { s -> [String: Any] in
             ["time": r3(s.time), "hear": s.on.map { heard($0, p) as Any } ?? "the clip's own sound"]
@@ -271,6 +272,7 @@ enum Control {
         }
         if c.follows?.isEmpty == false { d["follows"] = followInfo(m, c) }
         if let job = m.followJob, job.clipID == c.id { d["followTracking"] = ["progress": r3(m.followProgress), "time": r3(job.time)] }
+        if !p.stackList.isEmpty { d["stackedFraming"] = stackFramingInfo(m, c) }
         d["framing"] = p.videoIndices.map { i -> [String: Any] in
             let f = c.framing(for: i)
             var e: [String: Any] = ["camera": angleName(i, p), "x": r3(f.x), "y": r3(f.y), "zoom": r3(f.zoom)]
@@ -367,7 +369,7 @@ enum Control {
     static func hasProject(_ app: AppState) -> Bool { app.claude != nil }
     static func hasClips(_ app: AppState) -> Bool { !(app.claude?.project.clips.isEmpty ?? true) }
 
-    static let commands: [ControlCommand] = baseCommands + editCommands + captionCommands + renderCommands + stillCommands + popupCommands + followCommands
+    static let commands: [ControlCommand] = baseCommands + editCommands + captionCommands + renderCommands + stillCommands + popupCommands + imageCommands + followCommands
 
     static let baseCommands: [ControlCommand] = [
         ControlCommand(id: "app.show", label: "Show Winnow Window", menu: "Open Winnow (Dock, Finder, Spotlight)",
