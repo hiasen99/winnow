@@ -9,7 +9,8 @@ extension Control {
         let pcs = Schedule.pieces(project: p, clip: c, auto: m.auto)
         return (c.follows ?? []).map { tr -> [String: Any] in
             var e: [String: Any] = ["camera": angleName(tr.angle, p), "start": r3(tr.start), "end": r3(tr.end),
-                                    "lockSize": tr.locksSize, "autoZoom": tr.zoomsToFit, "smoothing": r3(tr.smooth)]
+                                    "lockSize": tr.locksSize, "autoZoom": tr.zoomsToFit, "smoothing": r3(tr.smooth), "onlyWhenLeaving": tr.staysPut]
+            if tr.staysPut { e["roam"] = r3(tr.roamRoom); e["slide"] = r3(tr.slideTime) }
             e["picks"] = tr.runs.map { r -> [String: Any] in
                 var d: [String: Any] = ["time": r3(r.pick.time), "box": r.pick.box.map(r3), "tracked": [r3(r.first), r3(r.last)], "frames": r.samples.count]
                 if let l = r.lostAt { d["lostAt"] = r3(l) }
@@ -33,7 +34,7 @@ extension Control {
 
     static let followCommands: [ControlCommand] = [
         ControlCommand(id: "framing.follow", label: "Follow a Point", menu: "Framing… ▸ Follow a point", changesProject: true,
-                       params: "{clip?, time: recording seconds of the frame to pick in (also picks the shot); where it is — either frameX, frameY: 0…1 in the finished frame as render_frame shows it at that moment (0,0 = top-left), or x, y: 0…1 in the whole camera picture; width?, height?: box size in the same units (default a square about 8% of the picture's height — use a box that covers something with clear detail); camera? (default: the one on screen then); wholeClip?: true = that camera follows it in every shot of the clip (default: just that shot). Picking again inside a followed shot re-tracks from that time on (what came before stays). Options, with or without a pick: lockSize?: true keeps it the same size when the camera zooms; autoZoom?: false lets the frame run off the picture instead of zooming in just enough (default true); smoothing?: 0 locked … 1 loose (default 0.1). remove?: true (with time) stops following in that shot; stop?: true cancels tracking that's running; wait?: false returns right away (default: waits up to 100 s for the tracking). clip_inspect 'follows' shows what was tracked, where it was lost (notSeen) or ran off the picture, and the extra zoom.}",
+                       params: "{clip?, time: recording seconds of the frame to pick in (also picks the shot); where it is — either frameX, frameY: 0…1 in the finished frame as render_frame shows it at that moment (0,0 = top-left), or x, y: 0…1 in the whole camera picture; width?, height?: box size in the same units (default a square about 8% of the picture's height — use a box that covers something with clear detail); camera? (default: the one on screen then); wholeClip?: true = that camera follows it in every shot of the clip (default: just that shot). Picking again inside a followed shot re-tracks from that time on (what came before stays). Options, with or without a pick: lockSize?: true keeps it the same size when the camera zooms; autoZoom?: false lets the frame run off the picture instead of zooming in just enough (default true); smoothing?: 0 locked … 1 loose (default 0.1); onlyWhenLeaving?: true holds the framing still while it's inside the frame drifts after it when it goes out, and drifts back to the shot's framing once it's back in its normal place (less sensitive, good for a person who moves about; lockSize, autoZoom and smoothing don't apply then; default: whichever was used last in the app), with roam?: 0.3…1 how far it may wander first (1 = to the edge, default 0.7) and slide?: 0.4…4 seconds to ease over or back (default 1.6). remove?: true (with time) stops following in that shot; stop?: true cancels tracking that's running; wait?: false returns right away (default: waits up to 100 s for the tracking). clip_inspect 'follows' shows what was tracked, where it was lost (notSeen) or ran off the picture, and the extra zoom.}",
                        enabled: { hasClips($0) },
                        run: { app, a in
             let m = try model(app)
@@ -116,12 +117,16 @@ extension Control {
     ]
 
     static func applyFollowOptions(_ m: ProjectModel, _ clipID: UUID, _ a: Args, _ id: UUID) -> Bool {
-        guard a.has("lockSize") || a.has("autoZoom") || a.has("smoothing") else { return false }
+        guard a.has("lockSize") || a.has("autoZoom") || a.has("smoothing")
+            || a.has("onlyWhenLeaving") || a.has("roam") || a.has("slide") else { return false }
         change(m, clipID) { clip in
             guard let k = clip.follows?.firstIndex(where: { $0.id == id }) else { return }
             if let v = a.bool("lockSize") { clip.follows![k].lockSize = v }
             if let v = a.bool("autoZoom") { clip.follows![k].autoZoom = v }
             if let v = a.num("smoothing") { clip.follows![k].smoothing = min(1, max(0, v)) }
+            if let v = a.bool("onlyWhenLeaving") { clip.follows![k].onlyWhenLeaving = v ? true : nil }
+            if let v = a.num("roam") { clip.follows![k].roam = min(FollowTrack.roamRange.upperBound, max(FollowTrack.roamRange.lowerBound, v)) }
+            if let v = a.num("slide") { clip.follows![k].slide = min(FollowTrack.slideRange.upperBound, max(FollowTrack.slideRange.lowerBound, v)) }
         }
         return true
     }

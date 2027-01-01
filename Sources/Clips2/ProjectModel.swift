@@ -90,6 +90,10 @@ final class ProjectModel: ObservableObject {
     @Published var followJob: FollowJob? = nil
     @Published var followProgress: Double = 0
     /// A new follow covers every shot of that camera in the clip (else just the shot at the playhead).
+    /// New follows start in this mode (the last one chosen): the framing only moves when the thing leaves the frame.
+    @Published var followOnlyWhenLeaving = UserDefaults.standard.bool(forKey: "followOnlyWhenLeaving") {
+        didSet { UserDefaults.standard.set(followOnlyWhenLeaving, forKey: "followOnlyWhenLeaving") }
+    }
     @Published var followWholeClip = UserDefaults.standard.bool(forKey: "followWholeClip") {
         didSet { UserDefaults.standard.set(followWholeClip, forKey: "followWholeClip") }
     }

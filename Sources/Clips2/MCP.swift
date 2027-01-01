@@ -31,7 +31,7 @@ enum MCPServer {
         Stacked looks show two cameras at once, one above the other (stack.add {top, bottom, seam, line}); each is a camera choice like A or B \
         (camera.set camera: "A/B" or "stack 2", for a stretch with from/to), and stack.frame places each camera inside its half for one clip. \
         framing.follow picks something in the picture (time + frameX/frameY where render_frame shows it) and tracks it: the framing then moves so it stays put \
-        when the camera drifts, pans or zooms (lockSize for zooms). clip_inspect 'follows' shows where it was lost or ran off the picture; pick again there.
+        when the camera drifts, pans or zooms (lockSize for zooms; onlyWhenLeaving: true holds still until it leaves the frame, then drifts after it and back). clip_inspect 'follows' shows where it was lost or ran off the picture; pick again there.
         render_frame shows a frame exactly as it will export, so check your changes with it. \
         Pictures: frame.save saves one frame as a PNG/JPEG (a clip's frame as it exports, or the full recording's camera frame); \
         frame.grab marks frames (like pressing G) and frame.saveGrabs saves them all. Each clip has a thumbnail: thumbnail.set picks its frame and title, \
@@ -58,7 +58,7 @@ enum MCPServer {
     static var tools: [[String: Any]] {
         let clipRef: [String: Any] = ["type": ["integer", "string"], "description": "Clip number in the list (1 = first), its id, or its title."]
         return [
-            tool("project_list", "Every Winnow project on this Mac: number, id, name, clip count, length in seconds, stage, and which one is open."),
+            tool("project_list", "Every Winnow project on this Mac: number, id, name, clip count, length in seconds, stage, whether it's marked done (project.markDone), and which one is open."),
             tool("project_inspect", "The open project as JSON: sources (cameras and mics, sync), speakers and their cameras, markers, caption style, every clip (number, id, title, used/rejected mark, start/end in recording seconds, length, format, Claude's note and score) and the app state (what's showing, playhead, playing, busy, undo). With no project open it returns the project list."),
             tool("clip_inspect", "One clip in detail: kept stretches and timeline blocks, camera switches, what you hear, framing per camera, and every caption (text, start/end in the finished clip, hand-edited or automatic). Defaults to the clip showing now.",
                  ["clip": clipRef]),

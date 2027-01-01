@@ -480,6 +480,21 @@ enum SelfTest {
                         let grew = (sizes.max() ?? 0) / max(1e-9, sizes.min() ?? 1)
                         log(String(format: "follow: %d frames, extra zoom %.2f, point moves %.2f px, size varies %.1f%%, edges %d",
                                    p.frames.count, p.boost, moved, (grew - 1) * 100, p.edges.count))
+                        // only when it leaves: sways inside the frame (no move), goes well out to the side (drifts over), comes back (drifts home)
+                        var lt = FollowTrack(angle: 0, start: 0, end: 14)
+                        var lr = FollowRun(pick: FollowPick(time: 0, rect: CGRect(x: 0.48, y: 0.38, width: 0.04, height: 0.07)), samples: [])
+                        for i in 0...420 {
+                            let t = Double(i) / 30, go = min(1, max(0, (t - 4) / 0.8)) - min(1, max(0, (t - 9) / 0.8))
+                            lr.samples.append(FollowSample(t: t, x: 0.5 + 0.04 * sin(t * 3) + 0.25 * go, y: 0.415, s: 0.053))
+                        }
+                        lt.runs = [lr]; lt.onlyWhenLeaving = true
+                        let lp = Follow.path(lt, base: Framing(x: 0.5, y: 0.5, zoom: 1), from: 0, to: 14, source: src, render: rnd,
+                                             zoomRange: CompositionBuilder.minZoom(source: src, render: rnd)...CompositionBuilder.maxZoom)
+                        let early = lp.frames.filter { $0.t < 2.8 }.map { abs($0.framing.x - 0.5) }.max() ?? 9
+                        let endX = lp.at(7)?.framing.x ?? 0, homeX = lp.frames.last?.framing.x ?? 0
+                        let leaveOK = early < 1e-9 && abs(endX - 0.75) < 0.08 && abs(homeX - 0.5) < 1e-6
+                        log(String(format: "follow only when leaving: moved %.4f while inside, away at %.3f (want about 0.75), back at %.3f (want 0.5) %@", early, endX, homeX, leaveOK ? "ok" : "WRONG"))
+                        if !leaveOK { throw ControlError("follow only when leaving") }
                     }
                     // a camera with its own caption height
                     let ang = m.project.videoIndices.first ?? 0
@@ -965,6 +980,22 @@ enum SelfTest {
                     + (problems.isEmpty ? "ok" : "FAILED " + problems.joined(separator: "; ")))
             } catch { log("images test FAILED: \(error)") }
             if let id = testBrand { BrandLibrary.shared.remove(id); log("test brand removed: \(BrandStore.brand(id) == nil)") }
+            // marking done: a marker beside the project, which itself doesn't change
+            do {
+                m.saveNow()
+                let before = try Data(contentsOf: Store.projectFile(folder))
+                func listed() -> ProjectSummary? { Store.list().first { $0.folder.lastPathComponent == folder.lastPathComponent } }
+                let d0 = listed()?.done != nil
+                let set = Store.setDone(folder, true)
+                let d1 = listed()?.done
+                m.saveNow()
+                let kept = listed()?.done == d1
+                let back = Store.setDone(folder, false)
+                let d2 = listed()?.done != nil
+                let same = try Data(contentsOf: Store.projectFile(folder)) == before
+                let ok = !d0 && set && d1 != nil && abs(d1!.timeIntervalSinceNow) < 60 && kept && back && !d2 && same && listed() != nil
+                log("mark done: \(ok ? "ok" : "FAILED \(d0) \(set) \(String(describing: d1)) \(kept) \(back) \(d2) \(same)")")
+            } catch { log("mark done FAILED: \(error)") }
             Store.delete(folder)
             log("SELFTEST OK")
             return 0

@@ -85,6 +85,31 @@ struct FollowBox: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Picker("", selection: Binding(
+                get: { tr.staysPut },
+                set: { v in
+                    model.followOnlyWhenLeaving = v
+                    model.setFollow(tr.id, live: false) { $0.onlyWhenLeaving = v ? true : nil }
+                })) {
+                Text("All the time").tag(false)
+                Text("Only when it leaves").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().controlSize(.small)
+            .help("All the time: it stays in the same place on screen. Only when it leaves: the framing holds still while it's in the frame, drifts after it when it goes out, and drifts back when it returns to its normal place. New follows start with whichever you used last.")
+            if tr.staysPut { leavingControls(tr) } else { allTheTimeControls(tr) }
+            HStack(spacing: 6) {
+                Button("Pick Again Here") { model.startFollowPick() }
+                    .controlSize(.small)
+                    .help("Point at it again from the playhead on (when it got lost, or to follow something else from here). What came before stays.")
+                Spacer()
+                Toggle("Show it", isOn: $showMarker).controlSize(.small).toggleStyle(.checkbox)
+                    .help("Draw a box around the followed point in the viewer while paused")
+            }
+        }
+    }
+
+    /// The framing moves with it all the time.
+    @ViewBuilder func allTheTimeControls(_ tr: FollowTrack) -> some View {
             Toggle("Zoom in so the frame never runs off the picture", isOn: Binding(
                 get: { tr.zoomsToFit }, set: { v in model.setFollow(tr.id, live: false) { $0.autoZoom = v } }))
                 .controlSize(.small)
@@ -99,15 +124,22 @@ struct FollowBox: View {
                          help: "Locked: it stays exactly in place (for a camera that drifts). Smooth: the framing glides after it like a camera operator, ignoring small wobbles.",
                          set: { v in model.setFollow(tr.id) { $0.smoothing = v } },
                          reset: { model.setFollow(tr.id) { $0.smoothing = nil } }, isDefault: tr.smoothing == nil)
-            HStack(spacing: 6) {
-                Button("Pick Again Here") { model.startFollowPick() }
-                    .controlSize(.small)
-                    .help("Point at it again from the playhead on (when it got lost, or to follow something else from here). What came before stays.")
-                Spacer()
-                Toggle("Show it", isOn: $showMarker).controlSize(.small).toggleStyle(.checkbox)
-                    .help("Draw a box around the followed point in the viewer while paused")
-            }
-        }
+    }
+
+    /// The framing holds still until it leaves the frame.
+    @ViewBuilder func leavingControls(_ tr: FollowTrack) -> some View {
+        ScaledSlider(title: "Room to move", value: tr.roamRoom, range: FollowTrack.roamRange, enabled: true,
+                     ends: ("Less", "To the edge"), ticks: [0.3, 0.5, 0.7, 0.85, 1],
+                     readout: "\(Int((tr.roamRoom * 100).rounded()))%",
+                     help: "How far it can wander from the middle before the framing slides after it. 100%: until the box you picked touches the edge of the frame. If you clicked a nose, leave some room for the rest of the face.",
+                     set: { v in model.setFollow(tr.id) { $0.roam = v } },
+                     reset: { model.setFollow(tr.id) { $0.roam = nil } }, isDefault: tr.roam == nil)
+        ScaledSlider(title: "Slide", value: tr.slideTime, range: FollowTrack.slideRange, enabled: true,
+                     ends: ("Quick", "Slow"), ticks: [0.4, 1.3, 2.2, 3.1, 4],
+                     readout: String(format: "%.1f s", tr.slideTime),
+                     help: "How long the framing takes to ease over to it, and back again. Slower feels more like a camera operator.",
+                     set: { v in model.setFollow(tr.id) { $0.slide = v } },
+                     reset: { model.setFollow(tr.id) { $0.slide = nil } }, isDefault: tr.slide == nil)
     }
 
     func span(_ r: ClosedRange<Double>, _ c: Clip) -> String {

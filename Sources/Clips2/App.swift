@@ -113,6 +113,21 @@ final class AppState: ObservableObject {
         return failed
     }
 
+    /// Moves projects to the Done section of the home screen, or back. Nothing in the project changes.
+    /// Returns how many couldn't be changed.
+    @discardableResult
+    func setDone(_ folders: [URL], _ done: Bool) -> Int {
+        let failed = folders.filter { !Store.setDone($0, done) }.count
+        // update just these rows; re-reading every project from disk is slow with a long list
+        let ids = Set(folders.map(\.lastPathComponent))
+        projects = projects.map { p in
+            guard ids.contains(p.folder.lastPathComponent) else { return p }
+            var q = p; q.done = Store.doneDate(p.folder); return q
+        }
+        if failed > 0 { errorText = failed == 1 ? "One project couldn't be changed." : "\(failed) projects couldn't be changed." }
+        return failed
+    }
+
     func open(_ folder: URL) {
         // Claude already has it open: share that copy (same edits, same undo)
         if let c = claude, c.folder == folder { current = c; return }

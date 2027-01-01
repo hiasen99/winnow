@@ -25,7 +25,9 @@ interviews, sermons, panel conversations. Think of a small Final Cut with Claude
   1× (or press *Fit* to show a wide camera whole in a vertical clip) and a blurred copy of
   the picture fills the frame behind it. When the camera drifts, pans or zooms, pick a
   point (a face, or anything that should stay put) and the framing follows it frame by
-  frame. Click any slider's value to type an exact number.
+  frame. Or set it to *Only when it leaves*: the picture holds still while the face is in
+  frame, drifts after it when it goes out, and drifts back when it returns. Click any
+  slider's value to type an exact number.
 - **Stacked looks.** Show two cameras at once, one above the other: pick which camera
   goes on top, where the seam sits and whether a line runs along it. Each stacked look is
   a camera choice like A or B, so you can cut to it anywhere; frame each half per clip,
@@ -54,6 +56,8 @@ interviews, sermons, panel conversations. Think of a small Final Cut with Claude
   words, and the caption and thumbnail look that go with it.
 - **Review fast.** Mark clips Use (U) or Rejected (X) and jump to the next, then export
   every clip marked Use into one folder in one go.
+- **Put finished projects away.** Tick a project on the home screen and it moves to a Done
+  section at the bottom, out of your way but not deleted. Bring it back any time.
 - **Frames and thumbnails.** Save any frame as a PNG or JPEG (⇧⌘S), or grab frames with G
   and save them all at once. Each clip gets a thumbnail: pick its frame from the clip,
   anywhere in the recording, or a picture file, then add its title (starting from your

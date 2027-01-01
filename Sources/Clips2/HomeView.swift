@@ -8,6 +8,13 @@ struct HomeView: View {
     @State private var newName = ""
     @State private var selection: Set<URL> = []
     @State private var toDelete: [URL] = []
+    @AppStorage("showDoneProjects") private var showDone = false
+
+    var activeProjects: [ProjectSummary] { app.projects.filter { $0.done == nil } }
+    /// Most recently finished first.
+    var doneProjects: [ProjectSummary] {
+        app.projects.filter { $0.done != nil }.sorted { ($0.done ?? .distantPast) > ($1.done ?? .distantPast) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,6 +34,11 @@ struct HomeView: View {
                     if !selection.isEmpty {
                         Text("\(selection.count) selected").font(.callout).foregroundStyle(.secondary)
                         Button("Deselect") { selection = [] }.buttonStyle(.borderless)
+                        Button { setDone(Array(selection), !allDone(selection)) } label: {
+                            Label(allDone(selection) ? "Not Done" : "Mark Done",
+                                  systemImage: allDone(selection) ? "arrow.uturn.backward" : "checkmark.circle")
+                        }
+                        .help(allDone(selection) ? "Move the selected projects back to Your projects" : "Move the selected projects down to the Done section")
                         Button(role: .destructive) { askToDelete(Array(selection)) } label: {
                             Label("Move to Trash", systemImage: "trash")
                         }
@@ -37,50 +49,16 @@ struct HomeView: View {
                 }
                 .frame(minHeight: 24)
                 .padding(.horizontal, 28).padding(.top, 22).padding(.bottom, 6)
-                List(selection: $selection) {
-                    ForEach(app.projects) { p in
-                        HStack(spacing: 14) {
-                            Image(systemName: "film.stack").font(.title2).foregroundStyle(Brand.green)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(p.name).font(.body.weight(.semibold))
-                                    if app.claude?.folder == p.folder {
-                                        Label("Claude is working on this", systemImage: "sparkles")
-                                            .font(.caption).foregroundStyle(Brand.gold)
-                                            .help("Claude has this project open. Open it to work on it together: you'll see each other's edits live.")
-                                    }
-                                }
-                                Text("\(p.created.formatted(date: .abbreviated, time: .shortened))  ·  \(fmtTime(p.duration))  ·  \(p.clips) clip\(p.clips == 1 ? "" : "s")\(p.stage == .transcribed ? "" : "  ·  not finished analysing")")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button { newName = p.name; renaming = p } label: { Image(systemName: "pencil") }
-                                .buttonStyle(.borderless).help("Rename")
-                            Button("Open") { app.open(p.folder) }
-                        }
-                        .padding(.vertical, 4)
-                        .tag(p.folder)
+                projectList(activeProjects, empty: "Nothing in progress. Everything is marked done.")
+                if !doneProjects.isEmpty {
+                    Divider()
+                    doneBar
+                    if showDone {
+                        // its own list under the bar, only as tall as it needs, at most half the room
+                        projectList(doneProjects)
+                            .frame(maxHeight: CGFloat(doneProjects.count) * 44 + 24)
                     }
                 }
-                .listStyle(.inset)
-                .contextMenu(forSelectionType: URL.self) { picked in
-                    let ps = app.projects.filter { picked.contains($0.folder) }
-                    if ps.count == 1, let p = ps.first {
-                        Button("Open") { app.open(p.folder) }
-                        Button("Rename…") { newName = p.name; renaming = p }
-                        Button("Show project folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([p.folder]) }
-                        Divider()
-                        Button("Move to Trash", role: .destructive) { askToDelete([p.folder]) }
-                    } else if ps.count > 1 {
-                        Button("Show \(ps.count) project folders in Finder") { NSWorkspace.shared.activateFileViewerSelecting(ps.map(\.folder)) }
-                        Divider()
-                        Button("Move \(ps.count) Projects to Trash", role: .destructive) { askToDelete(ps.map(\.folder)) }
-                    }
-                } primaryAction: { picked in
-                    // double-click or Return opens (only makes sense for one project)
-                    if picked.count == 1, let f = picked.first { app.open(f) }
-                }
-                .onDeleteCommand { if !selection.isEmpty { askToDelete(Array(selection)) } }
             } else {
                 Spacer()
             }
@@ -89,6 +67,7 @@ struct HomeView: View {
             // drop selections of projects that are gone
             let ids = Set(list.map(\.folder))
             selection = selection.intersection(ids)
+            dropHiddenSelection()
         }
         .alert("Rename project", isPresented: renameAlert) {
             TextField("Project name", text: $newName)
@@ -105,6 +84,111 @@ struct HomeView: View {
         } message: {
             Text("Your camera and audio files aren't touched. Only Winnow's project (clips, captions and edits) goes to the Trash, so you can still put it back from there.")
         }
+    }
+
+    /// A list of projects. Both lists (in progress, done) share one selection.
+    func projectList(_ list: [ProjectSummary], empty: String? = nil) -> some View {
+        List(selection: $selection) {
+            ForEach(list) { row($0) }
+            if list.isEmpty, let empty {
+                Text(empty).font(.callout).foregroundStyle(.secondary).padding(.vertical, 8)
+                    .selectionDisabled()
+            }
+        }
+        .listStyle(.inset)
+        .contextMenu(forSelectionType: URL.self) { picked in
+            let ps = app.projects.filter { picked.contains($0.folder) }
+            if ps.count == 1, let p = ps.first {
+                Button("Open") { app.open(p.folder) }
+                Button("Rename…") { newName = p.name; renaming = p }
+                Button("Show project folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([p.folder]) }
+                Divider()
+                Button(p.done == nil ? "Mark as Done" : "Mark as Not Done") { setDone([p.folder], p.done == nil) }
+                Divider()
+                Button("Move to Trash", role: .destructive) { askToDelete([p.folder]) }
+            } else if ps.count > 1 {
+                Button("Show \(ps.count) project folders in Finder") { NSWorkspace.shared.activateFileViewerSelecting(ps.map(\.folder)) }
+                Divider()
+                Button(allDone(picked) ? "Mark \(ps.count) Projects as Not Done" : "Mark \(ps.count) Projects as Done") {
+                    setDone(ps.map(\.folder), !allDone(picked))
+                }
+                Divider()
+                Button("Move \(ps.count) Projects to Trash", role: .destructive) { askToDelete(ps.map(\.folder)) }
+            }
+        } primaryAction: { picked in
+            // double-click or Return opens (only makes sense for one project)
+            if picked.count == 1, let f = picked.first { app.open(f) }
+        }
+        .onDeleteCommand { if !selection.isEmpty { askToDelete(Array(selection)) } }
+    }
+
+    /// One project in the list. Done ones are quieter and have a way back instead of the tick.
+    func row(_ p: ProjectSummary) -> some View {
+        let done = p.done != nil
+        return HStack(spacing: 14) {
+            Image(systemName: done ? "checkmark.circle.fill" : "film.stack").font(.title2)
+                .foregroundStyle(done ? AnyShapeStyle(.secondary) : AnyShapeStyle(Brand.green))
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(p.name).font(.body.weight(.semibold)).foregroundStyle(done ? .secondary : .primary)
+                    if app.claude?.folder == p.folder {
+                        Label("Claude is working on this", systemImage: "sparkles")
+                            .font(.caption).foregroundStyle(Brand.gold)
+                            .help("Claude has this project open. Open it to work on it together: you'll see each other's edits live.")
+                    }
+                }
+                Text("\(p.created.formatted(date: .abbreviated, time: .shortened))  ·  \(fmtTime(p.duration))  ·  \(p.clips) clip\(p.clips == 1 ? "" : "s")\(p.stage == .transcribed ? "" : "  ·  not finished analysing")")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button { setDone([p.folder], !done) } label: { Image(systemName: done ? "arrow.uturn.backward" : "checkmark.circle") }
+                .buttonStyle(.borderless)
+                .help(done ? "Not done: move back to Your projects" : "Mark as done: moves it down to the Done section. Nothing is deleted.")
+                .accessibilityLabel(done ? "Mark as not done" : "Mark as done")
+            Button { newName = p.name; renaming = p } label: { Image(systemName: "pencil") }
+                .buttonStyle(.borderless).help("Rename")
+            Button("Open") { app.open(p.folder) }
+        }
+        .padding(.vertical, 4)
+        .tag(p.folder)
+    }
+
+    /// Under the list, so it's in reach however many projects are in progress. Opens the Done list below it.
+    var doneBar: some View {
+        Button {
+            showDone.toggle()
+            dropHiddenSelection()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                    .rotationEffect(.degrees(showDone ? 90 : 0))
+                Text("Done").font(.headline)
+                Text("\(doneProjects.count)").font(.callout).monospacedDigit()
+                Spacer()
+                Text(showDone ? "Hide" : "Show").font(.callout)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 28).padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(showDone ? "Hide finished projects" : "Show finished projects")
+    }
+
+    func allDone(_ folders: Set<URL>) -> Bool {
+        let ps = app.projects.filter { folders.contains($0.folder) }
+        return !ps.isEmpty && ps.allSatisfy { $0.done != nil }
+    }
+
+    func setDone(_ folders: [URL], _ done: Bool) {
+        withAnimation { _ = app.setDone(folders, done) }
+        selection.subtract(folders)
+    }
+
+    /// A closed Done section must not keep projects selected, or Delete would act on rows you can't see.
+    func dropHiddenSelection() {
+        if !showDone { selection.subtract(doneProjects.map(\.folder)) }
     }
 
     func askToDelete(_ folders: [URL]) {

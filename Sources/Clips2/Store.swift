@@ -8,6 +8,8 @@ struct ProjectSummary: Identifiable, Hashable {
     var clips: Int
     var duration: Double
     var stage: Project.Stage
+    /// When it was marked done (nil = still in progress). Done projects sit in their own section on the home screen.
+    var done: Date? = nil
 }
 
 enum Store {
@@ -59,8 +61,27 @@ enum Store {
         return dirs.compactMap { d in
             guard let p = try? load(d) else { return nil }
             return ProjectSummary(folder: d, name: p.name, created: p.created, clips: p.clips.count,
-                                  duration: p.masterDuration, stage: p.stage)
+                                  duration: p.masterDuration, stage: p.stage, done: doneDate(d))
         }.sorted { $0.created > $1.created }
+    }
+
+    // "Done" is a small marker file beside project.json, holding the date. It isn't part of the project itself,
+    // so marking one never rewrites its edits, and Undo inside an open project can't change it.
+    static func doneFile(_ folder: URL) -> URL { folder.appendingPathComponent("done") }
+    static func doneDate(_ folder: URL) -> Date? {
+        guard let d = try? Data(contentsOf: doneFile(folder)) else { return nil }
+        let s = String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ISO8601DateFormatter().date(from: s) ?? .distantPast
+    }
+    @discardableResult
+    static func setDone(_ folder: URL, _ done: Bool) -> Bool {
+        let f = doneFile(folder)
+        if done == FileManager.default.fileExists(atPath: f.path) { return true }
+        do {
+            if done { try Data(ISO8601DateFormatter().string(from: Date()).utf8).write(to: f, options: .atomic) }
+            else { try FileManager.default.removeItem(at: f) }
+            return true
+        } catch { return false }
     }
 
     static let videoExts: Set<String> = ["mov", "mp4", "m4v", "mxf", "avi", "mts"]

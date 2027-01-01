@@ -153,6 +153,24 @@ enum Control {
         return d
     }
 
+    /// A project by name (or part of it), number from project_list, or id.
+    static func findProject(_ text: String?) throws -> ProjectSummary {
+        let list = Store.list()
+        guard let s = text?.trimmingCharacters(in: .whitespaces).lowercased(), !s.isEmpty else {
+            throw ControlError("Say which project: {\"project\": name or number}.")
+        }
+        var hit: ProjectSummary? = nil
+        if let n = Int(s), n >= 1, n <= list.count { hit = list[n - 1] }
+        else if let p = list.first(where: { $0.folder.lastPathComponent.lowercased() == s || $0.name.lowercased() == s }) { hit = p }
+        else {
+            let hits = list.filter { $0.name.lowercased().contains(s) }
+            if hits.count == 1 { hit = hits[0] }
+            else if hits.count > 1 { throw ControlError("Several projects match \"\(s)\": " + hits.map { "\"\($0.name)\"" }.joined(separator: ", ")) }
+        }
+        guard let pr = hit else { throw ControlError("No project matches \"\(s)\". project_list shows them.") }
+        return pr
+    }
+
     static func projectList() -> [[String: Any]] {
         let open = AppState.shared?.claude?.folder
         let inWindow = AppState.shared?.current?.folder
@@ -160,7 +178,7 @@ enum Control {
         return Store.list().enumerated().map { i, s -> [String: Any] in
             ["number": i + 1, "id": s.folder.lastPathComponent, "name": s.name, "clips": s.clips,
              "length": r3(s.duration), "stage": s.stage.rawValue, "created": iso.string(from: s.created),
-             "open": s.folder == open, "inSamuelsWindow": s.folder == inWindow]
+             "open": s.folder == open, "inSamuelsWindow": s.folder == inWindow, "done": s.done != nil]
         }
     }
 
@@ -399,19 +417,7 @@ enum Control {
                        params: "{project: name, number from project_list, or id}",
                        enabled: { _ in true },
                        run: { app, a in
-            let list = Store.list()
-            guard let s = a.str("project")?.trimmingCharacters(in: .whitespaces).lowercased(), !s.isEmpty else {
-                throw ControlError("Say which project: {\"project\": name or number}.")
-            }
-            var hit: ProjectSummary? = nil
-            if let n = Int(s), n >= 1, n <= list.count { hit = list[n - 1] }
-            else if let p = list.first(where: { $0.folder.lastPathComponent.lowercased() == s || $0.name.lowercased() == s }) { hit = p }
-            else {
-                let hits = list.filter { $0.name.lowercased().contains(s) }
-                if hits.count == 1 { hit = hits[0] }
-                else if hits.count > 1 { throw ControlError("Several projects match \"\(s)\": " + hits.map { "\"\($0.name)\"" }.joined(separator: ", ")) }
-            }
-            guard let pr = hit else { throw ControlError("No project matches \"\(s)\". project_list shows them.") }
+            let pr = try findProject(a.str("project"))
             if app.claude?.folder == pr.folder { return "\"\(pr.name)\" is already open." }
             let m: ProjectModel
             do { m = try app.openForClaude(pr.folder) } catch { throw ControlError("Couldn't open it: \(error.localizedDescription)") }
@@ -474,6 +480,18 @@ enum Control {
             let old = m.project.name
             app.rename(m.folder, to: n)
             return "Renamed \"\(old)\" to \"\(n)\"."
+        }),
+        ControlCommand(id: "project.markDone", label: "Mark Project Done", menu: "Home screen ▸ tick on a project",
+                       params: "{project?: name, number or id (default: the one you have open), done?: true|false} — moves it to the Done section of the home screen (false = back). Nothing in the project changes.",
+                       enabled: { _ in true },
+                       run: { app, a in
+            let pr: ProjectSummary
+            if let s = a.str("project") { pr = try findProject(s) }
+            else if let m = app.claude { pr = try findProject(m.folder.lastPathComponent) }
+            else { throw ControlError("Say which project: {\"project\": name or number}.") }
+            let done = a.bool("done") ?? true
+            if app.setDone([pr.folder], done) > 0 { throw ControlError("Couldn't change \"\(pr.name)\".") }
+            return done ? "\"\(pr.name)\" is marked done." : "\"\(pr.name)\" is back in progress."
         }),
         ControlCommand(id: "transcript.retime", label: "Re-time Words to the Sound", menu: "Clip ▸ Re-time Words to the Sound", changesProject: true,
                        params: "{} — re-times every transcript word against the audio (forced alignment, English). Keeps text fixes, hidden words and speakers. One undo step. Takes about a minute for a 30-minute recording (first run also downloads the model).",

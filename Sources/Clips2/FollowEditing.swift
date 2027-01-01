@@ -91,6 +91,7 @@ extension ProjectModel {
         } else {
             let range = wholeClip ? (c.start, c.end) : (pc.masterStart, pc.masterStart + pc.duration)
             track = FollowTrack(angle: angle, start: range.0, end: range.1)
+            if followOnlyWhenLeaving { track.onlyWhenLeaving = true }
         }
         let back = track.runs.last.map { max(track.start, $0.last) } ?? track.start
         let fwd = track.end
